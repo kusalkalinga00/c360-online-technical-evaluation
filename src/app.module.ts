@@ -8,6 +8,7 @@ import { IngestionModule } from './ingestion/ingestion.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { AlertingModule } from './alerting/alerting.module';
 import { CommonModule } from './common/common.module';
+import { HealthModule } from './health/health.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { CommonModule } from './common/common.module';
     DashboardModule,
     AlertingModule,
     CommonModule,
+    HealthModule
   ],
 })
-export class AppModule {}
+export class AppModule { }
