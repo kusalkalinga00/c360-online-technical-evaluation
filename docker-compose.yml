@@ -51,6 +51,17 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+    
+  seed:
+    build: .
+    profiles: ["seed"]
+    environment:
+      MONGO_URI: mongodb://mongo:27017/vantra
+    depends_on:
+      mongo:
+        condition: service_healthy
+    command: ["node", "dist/scripts/seed.js"]
+
 
 volumes:
   mongo_data:
