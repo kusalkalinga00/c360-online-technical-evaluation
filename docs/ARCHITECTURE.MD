@@ -1,0 +1,237 @@
+# Project Compass — Architecture & Prioritization
+
+**Status legend.** **Observed** — read directly in the current code. **Measured** — reproduced locally. **Designed** — target state, not built. **Assumed** — believed but unvalidated.
+
+## 1. Context and constraints
+
+Vantra is a fleet and asset telemetry platform. Vehicles stream location and sensor data to a backend; dispatchers watch a live dashboard and receive anomaly alerts.
+
+The business context driving Project Compass:
+
+- A large customer churned at renewal, citing reliability and the absence of data isolation between fleets.
+- Two larger logistics customers are in procurement, with onboarding committed for end of quarter.
+- On-call has logged three alerting incidents this quarter involving delayed or missed alerts.
+- Sales projects roughly 4x fleet growth to ~50,000 vehicles over two quarters.
+- The founding team has shrunk from five engineers to two.
+
+Project Compass is scoped at roughly 20 days. This submission targets one focused business-critical slice in 48 hours, decomposed far enough to prove the boundaries, rather than partially implementing every backlog item.
+
+**Slice scope:** end-to-end multi-tenant data isolation, supported by a tenant-safe live fleet status path split across three services, a Redis dashboard cache that stays coherent across the split, and reproducible concurrency tests. Projections, indexes, and service decomposition establish horizontal-scaling foundations; capacity at 50,000 vehicles remains unvalidated.
+
+**Additional hardening only after the mandatory slice is green:** focused offline-alert correctness fixes for connectivity timestamps, active-alert uniqueness, recovery, new offline episodes, and stale sweeps.
+
+**Explicitly out of scope for the slice:** predictive maintenance, geofencing, custom widgets, push notifications, historical export, an end-to-end no-dropped-alert delivery guarantee, validated 50,000-vehicle capacity, audit logging, a general event-sourcing platform, and adding Kafka. Redis Streams is sufficient for the replayable event path in this slice.
+
+## 2. Current system, as it actually behaves (Observed)
+
+A single NestJS 10 process connects to one MongoDB database. Redis runs in Compose but nothing uses it.
+
+| Module | Responsibility | Data touched |
+| --- | --- | --- |
+| `auth` | registration, login, JWT issuance/verification | `users` |
+| `vehicles` | vehicle create/list/fetch | `vehicles` |
+| `ingestion` | GPS telemetry writes | `telemetryevents` |
+| `dashboard` | fleet list and latest status per vehicle | `vehicles`, `telemetryevents` |
+| `alerting` | offline sweep, alert lookup, force recalibration | `telemetryevents`, `alerts` |
+| `common` | hourly clock-drift correction | `telemetryevents` |
+
+The important structural fact is not that it is a monolith, but that **three modules query the telemetry collection directly**: dashboard, alerting, and the drift job. Those are the real extraction seams.
+
+Auth issues a JWT containing only `sub` and `email`; the stored `role` is never propagated. Registration is public and every authenticated user can read every vehicle, so the fleet is effectively one tenant today. `fleetName` is a display attribute, not a security boundary.
+
+Ingestion is unauthenticated, accepts any `vehicleId`, performs no vehicle-existence check, and has no idempotency key. Dashboard loads all vehicles and then performs one `findOne(...).sort({ recordedAt: -1 })` per vehicle — 2,001 sequential queries at the seeded 2,000 vehicles. Alerting repeats that per-vehicle pattern every five minutes and creates alerts with a separate read-then-insert. The hourly drift job rewrites the original `recordedAt` value rather than storing a derived timestamp.
+
+**Setup defects found and fixed in this slice (Measured):** the container exited with `MODULE_NOT_FOUND` because TypeScript emits `dist/src/main.js` while `npm start` ran `dist/main.js`; there was no `.dockerignore`, so host `node_modules` could overwrite the Linux install; the committed lockfile was never copied into the image; `depends_on` was list-form, so the Mongo healthcheck was decorative. The app now builds with `npm ci`, starts from the emitted path, waits for healthy Mongo and Redis, and exposes `GET /health` backed by the Mongoose connection state.
+
+**Seeded data (Measured):** 2,000 vehicles and 1,004,966 telemetry events, including ~0.5% exact duplicates, ~2% out-of-order device timestamps, ~1% records missing a field, and battery values that are strings in older history and numbers in newer history. The seed writes through the raw driver, so records exist that violate the schema's `required` constraints. Any new consumer must tolerate this history rather than assume clean data.
+
+## 3. Target boundaries and data ownership (Designed)
+
+The design rule is simple: **each collection has exactly one owning service.** No service imports another service's Mongoose schema or reads or writes another service's collections directly. MongoDB remains the source of truth; Redis is disposable infrastructure.
+
+| Service | Responsibilities | Owns | Scales with |
+| --- | --- | --- | --- |
+| Identity & Fleet API | authentication, tenants, membership, users, vehicles, authorization claims | `users`, `tenants`, `memberships`, `vehicles` | dashboard/control-plane traffic |
+| Telemetry API | device authentication, ingestion, raw events, latest-location and latest-connectivity projections, change publication | `telemetryevents`, latest-status projection | device write volume |
+| Fleet Operations API | dashboard responses, Redis cache, alerts, offline sweep, operational projections | `alerts`, operations projections | dispatcher read traffic and alert evaluation |
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    D[Dispatcher dashboard]
+    DV[Vehicle devices]
+  end
+
+  subgraph IF[Identity & Fleet API]
+    A[Auth and JWT]
+    V[Tenants and vehicles]
+  end
+
+  subgraph T[Telemetry API]
+    I[Ingestion]
+    RAW[(Raw telemetry)]
+    P[(Latest status projection)]
+  end
+
+  subgraph O[Fleet Operations API]
+    DASH[Dashboard and cache]
+    AL[Alerts and offline sweep]
+  end
+
+  M[(MongoDB)]
+  RS[(Redis: cache and event stream)]
+
+  D -->|login, vehicle list| IF
+  D -->|dashboard| O
+  DV -->|device credentials| T
+
+  IF --> M
+  T --> M
+  O --> M
+
+  T -->|latest.changed after commit| RS
+  RS -->|replayable events| O
+  O <--> RS
+
+  O -.->|internal HTTP: tenant-scoped fleet metadata| IF
+  O -.->|internal HTTP: latest status batch| T
+```
+
+**Why three services.** The code already has three ownership clusters: control plane (auth + vehicles), high-write ingestion, and operations (dashboard + alerts). Dashboard and alerting consume the same connectivity data and change together; separating them would add replay and deployment work without improving this slice. Two services would also be viable—for example, Identity + Operations and Telemetry—but three better separate the distinct ownership and scaling profiles. We accept the additional deployment and event-handling cost to demonstrate those boundaries explicitly.
+
+**Contracts.** Internal HTTP endpoints for tenant-scoped reads (fleet metadata, latest-status batch) and a replayable Redis stream for telemetry changes. Internal HTTP callers authenticate with service credentials checked by an internal guard; private network exposure is defense in depth, not the authentication mechanism. Every contract carries `tenantId`, but neither an external client nor an internal caller becomes authorized merely by supplying one. Events carry an event ID and an ordering version so consumers can be idempotent.
+
+## 4. Business priorities
+
+| Priority | Backlog item | Reasoning |
+| --- | --- | --- |
+| P0 — slice now | Multi-tenant data isolation | Named cause of a lost customer; blocking two procurements; a security prerequisite for every other enterprise feature. |
+| P0 — next migration phase | Alert delivery reliability | Three incidents this quarter; direct reliability impact. Days 9–13 establish correct detection and add an outbox, durable publication, idempotent consumers, retries, DLQ, replay, reconciliation, and failure testing. Only focused detection fixes are optional in this slice. |
+| P0/P1 — foundations now, validate in the migration | Horizontal scale to ~50,000 vehicles | Signed growth; the split, indexes, projections, and cache enable scaling, but capacity claims require the measurements planned for days 17–20. |
+| P1 | Audit logging | Prerequisite for regulated industries, but not described as blocking the two current onboardings. |
+| P2 | Custom dashboard widgets | Retention signal from a top-5 customer, but not a platform-wide blocker. |
+| P2/P3 | Historical data export | One customer's finance team, no contractual requirement. |
+| Defer | Push notifications | No recorded dissatisfaction with email. |
+| Defer | Geofencing | Sales-demo interest without a blocking deal. |
+| Defer | Predictive maintenance | No signed demand, and the source data is explicitly inconsistent (the paused branch documents why). |
+
+## 5. Migration sequence (~20 days)
+
+Each extraction follows **expand → backfill → shadow → switch → retire**, with rollback available until shadow comparison passes. Tenant isolation lands before service extraction, because every new service needs tenant keys and backfilling after a split would require coordinating multiple owners.
+
+| Days | Work | Exit condition |
+| --- | --- | --- |
+| 1–3 | Regression and contract tests; profile dashboard against seeded volume; add tenant/ membership schemas and indexes; backfill tenant ownership; introduce tenant and role claims with a compatibility window | Every record has a validated tenant; old and new tokens both work during cutover |
+| 4–6 | Deploy Telemetry dark; establish exclusive collection ownership; shadow ingestion and compare writes; move ingestion traffic; then reads | Shadow diff is clean; ingestion rollback tested |
+| 7–8 | Add latest-status projection and ownership-aware indexes; introduce tenant-scoped Redis caching with generation invalidation; test races, outages, restart | Dashboard reads no longer use the N+1 path; cache is coherent across the split |
+| 9–13 | Establish correct alert detection; add a transactional outbox, async publication with retries, idempotent consumers, delivery-attempt state, dead-letter/replay/reconciliation tooling, and alerting metrics. Evaluate Kafka against measured transport requirements rather than treating it as the guarantee | No alert loss in the defined crash, broker-outage, duplicate-delivery, and consumer-failure tests; replay verified |
+| 14–16 | Append-only, tenant-scoped audit records for security-sensitive actions; retention and access policy | Required administrative actions are auditable |
+| 17–20 | Synthetic ~50,000-vehicle workload; saturation and query measurement; failure-recovery and rollback drills; runbooks | Documented limits and verified rollback |
+
+Rollback strategy per phase: keep the old path deployed behind a feature flag, dual-write only where the database shape changes, and use contract tests to prove the new service returns equivalent results before switching reads.
+
+## 6. Caching and invalidation after decomposition (Designed)
+
+The dashboard is the frequently read, expensive path. Cache the tenant-scoped response, not raw telemetry.
+
+```text
+ops:{tenantId}:generation              -> integer
+ops:{tenantId}:vehicle-statuses:{gen}  -> serialized dashboard response
+```
+
+Flow:
+
+1. Telemetry commits the raw event and updates its latest-status projection.
+2. Only after the commit, Telemetry publishes `latest.changed` with tenant, vehicle, event ID, version, `recordedAt`, and `receivedAt`.
+3. Fleet Operations consumes the event idempotently and ignores versions older than the one it has applied.
+4. After applying it, Operations increments that tenant's generation.
+5. The next dashboard read resolves the current generation and uses keys under it.
+
+Rules and failure behavior:
+
+- **Invalidation is event-driven; TTL is a backstop** (for example 30–60 seconds), not the mechanism.
+- **Only the affected tenant's keys are invalidated.** There is no global cache key.
+- **Redis unavailable:** read through to MongoDB and serve correctly, slower. Cache is never the only copy.
+- **Publish failure window:** committing MongoDB and then publishing to Redis is not atomic. A crash between those operations can lose the change notification; TTL and reconciliation bound and repair the resulting staleness rather than claiming exactly-once publication.
+- **Missed event:** the TTL bounds staleness. Operations tracks per-vehicle projection versions/high-watermarks and reconciles them with Telemetry; it does not compare an Operations-local cache generation directly with a Telemetry projection version.
+- **Operations restart:** persist the last applied stream event ID and resume from it. If that position is unavailable or the stream has been trimmed, rebuild Operations state from Telemetry's latest-status API and advance the tenant generation. Plain Pub/Sub is rejected because it has no replay offset and would strand stale data after a restart.
+- **Duplicate delivery:** event IDs make application idempotent; replay must be safe.
+
+## 7. The cross-service consistency problem (Designed)
+
+Once dashboard reads live in Operations and telemetry writes live in Telemetry, a read can interleave with a write:
+
+1. Operations begins building a dashboard response from telemetry state at generation G.
+2. Telemetry commits a newer reading and publishes a change.
+3. Operations applies the change and increments the generation to G+1.
+4. The slow request finishes and writes its now-stale payload.
+
+Without protection, step 4 can repopulate stale data under the live generation. The fix is to bind every cache write to the generation observed at the **start** of the request (`G`), so the late writer lands on an unreachable key instead of the current one. A request that observes a different generation on completion discards its result.
+
+Rejected alternatives: a distributed lock serializes all dashboard reads and adds a new failure mode; delete-on-write still lets the stale write land after the delete; TTL alone allows unbounded staleness.
+
+This is proven with a deterministic test that pauses the Operations read after it has captured old data, commits and applies a newer event, then releases the read and asserts the next request sees the new data. Related alert races—check-then-insert creation and telemetry arriving between the sweep's read and insert—are optional hardening after the mandatory slice is green. If included, they are addressed with an atomic transition plus a partial unique index on active alerts and covered by focused concurrency tests.
+
+## 8. Tenant isolation design (Designed)
+
+- Tenants and memberships are first-class. For this slice, each user has exactly one tenant membership; multiple memberships and active-tenant selection are deliberate follow-up work.
+- JWTs establish user identity. Tenant and role are resolved from current server-side membership data on each request, avoiding stale authorization claims after membership changes. The client never supplies a tenant ID as proof.
+- Every query, update, cache key, alert resolution, and sweep carries a tenant predicate.
+- Device credentials are bound to one tenant and vehicle; ingestion validates ownership before writing.
+- Cross-tenant access returns `404`, not `403`, to avoid confirming that another tenant's resource exists.
+- Indexes are ownership-aware, for example `{ tenantId, vehicleId, recordedAt: -1 }`, and do not rely on caller-supplied vehicle IDs being globally trustworthy.
+- Administrative operations require an explicit role check; today the "admin" recalibration endpoint only requires a valid token.
+
+## 9. Alert reliability: optional hardening now, delivery guarantee in the migration (Designed)
+
+Alert **detection** and alert **delivery** are separate reliability problems. The current incidents can arise before any delivery transport is involved: the sweep uses the wrong timestamp, suppresses new episodes, and performs non-atomic state transitions. Adding Kafka would not fix those defects. The mandatory 48-hour slice remains tenant isolation; the following detection fixes are optional after its tests, caching, concurrency checks, Compose setup, and documentation are green.
+
+### Optional offline-alert hardening after the mandatory slice
+
+- Raw `recordedAt` remains immutable. Latest connectivity advances by `receivedAt`; an older device timestamp received now still proves current connectivity, while an older event must not replace a newer location.
+- Fleet Operations maintains connectivity and offline-episode state per `(tenantId, vehicleId)` with the last applied telemetry version.
+- A partial unique index permits only one active alert per `(tenantId, vehicleId, type)` where `resolvedAt` is null. Duplicate-key races are handled as an expected outcome, not an unhandled error.
+- New connectivity resolves the active offline episode. Debounce applies to a continuous episode, so a genuinely new episode after recovery can alert within six hours.
+- The sweep uses an atomic compare-and-set based on the version and connectivity time it evaluated. If newer telemetry has arrived, the transition matches nothing and no stale alert is created.
+
+If this optional hardening is included, verification requires tests covering concurrent sweeps, telemetry arriving during a sweep, recovery, a fresh episode within six hours of resolution, duplicate delivery, and delayed/out-of-order telemetry. Otherwise these behaviors remain explicit migration work, not implied completed features.
+
+### Full delivery guarantee in the migration
+
+The current code has no complete external delivery pipeline for this slice to harden. The later design is:
+
+```text
+correct detection
+→ alert + outbox record in one transaction
+→ relay with retries
+→ durable transport
+→ idempotent delivery worker
+→ external provider
+→ delivery state, DLQ, replay, reconciliation, and metrics
+```
+
+A MongoDB transactional outbox requires a replica-set deployment. The target is at-least-once delivery with idempotent effects, not an unsupported exactly-once claim across MongoDB, a broker, and an external provider. Redis Streams is the initial transport candidate; Kafka is evaluated only if measured throughput, retention, replication, or consumer-count requirements justify another stateful system. Neither transport alone removes the database-to-broker failure window.
+
+## 10. Risks in the current codebase that complicate migration (Observed)
+
+1. **Three direct consumers of telemetry.** Dashboard, alerting, and the drift job all read or write `telemetryevents` directly, and dashboard and alerting each define their own model for it. Extraction must replace all three; moving only ingestion leaves the coupling intact.
+2. **`recordedAt` is mutable.** The hourly drift job rewrites the device timestamp, and both dashboard and alerting sort by it. Any ordering, projection, or invalidation based on `recordedAt` is unstable until raw events are immutable.
+3. **Offline alerts use the wrong time dimension.** The sweep treats `recordedAt` as connectivity, so a reading recorded an hour ago but received now can immediately produce an offline alert. `receivedAt` is the connectivity signal.
+4. **Alert creation is check-then-insert.** Two replicas or overlapping sweeps can both observe no recent alert and insert duplicates; there is no uniqueness constraint on active alerts. A second race lets telemetry arrive between the sweep's read and its insert, creating an alert for a vehicle that is already online.
+5. **Recovery never closes an episode.** Ingestion does not resolve an active offline alert when data arrives; resolution requires a manual admin call.
+6. **The six-hour debounce suppresses genuine new episodes.** The query ignores `resolvedAt` and suppresses any vehicle with any alert in the previous six hours. Commit `3775723` widened the window from 15 minutes and deleted the test asserting a fresh alert after resolution — a documented behavioral regression, not a bug introduced by this work.
+7. **No tenant model at any layer.** JWT claims omit tenant and role; vehicle, dashboard, and alert queries are unscoped; public registration grants fleet-wide read access.
+8. **Ingestion is public and non-idempotent.** Any caller can write telemetry for any vehicle ID, and retries create duplicate documents. Orphan telemetry then appears in alerting's `distinct` sweep but not on the dashboard, so the two views disagree.
+9. **Dashboard is a sequential N+1, unpaginated.** 2,001 queries at 2,000 vehicles. Caching the result without fixing the query hides the cost between invalidations.
+10. **Historical data violates the current schema.** The seed writes missing locations through the raw driver, and battery values changed type over time. New projections must tolerate incomplete and mixed-type records.
+11. **Setup defects masked the baseline.** Wrong entrypoint, missing `.dockerignore`, unused lockfile, and non-gating healthchecks meant a "working" Compose stack could not actually start the app. Fixed in this slice.
+
+## 11. Assumptions and open questions
+
+- **Assumed:** production MongoDB topology, version, and index state match the local Compose setup closely enough for migration estimates. Validation: inspect production indexes and query plans.
+- **Assumed:** device firmware can be changed, or a gateway can attach credentials, without a long compatibility window. Validation: confirm with the hardware/integration owner.
+- **Assumed:** vehicle IDs are globally unique today. If they are only unique per fleet, tenant-scoped identity needs composite keys.
+- **Assumed:** Redis may be unavailable without data loss, and a short cache TTL is acceptable to the business.
+- **Assumed:** the ~50,000-vehicle target implies a write rate the current single-node Mongo can absorb after indexing. Validation: synthetic load test in days 17–20.
+- **Open:** the required branch naming convention, submission method, and production deployment target are still to be confirmed with C360.
+- **Open:** whether "no dropped alerts" is a contractual guarantee or an operational target; this changes how far the outbox and replay work must go.

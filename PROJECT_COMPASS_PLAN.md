@@ -2,15 +2,17 @@
 
 ## Objective
 
-Deliver a narrow, well-tested vertical slice of Project Compass within 48 hours. Prioritize tenant isolation, clear service ownership, reliable dashboard caching, and reproducible consistency tests over partially implementing every backlog item.
+Deliver one focused, well-tested business-critical slice of Project Compass within 48 hours: end-to-end multi-tenant data isolation. Support it with clear service ownership, reliable dashboard caching, and reproducible consistency tests. Service decomposition, projections, indexes, and caching establish horizontal-scaling foundations. Alert delivery reliability and validated 50,000-vehicle capacity are planned in the 20-day migration, not claimed as completed in this slice.
 
 ## Current baseline
 
 - Local dependencies install successfully with `npm ci`.
 - The existing 5 unit tests pass.
 - Type-check and build pass locally.
-- Docker setup still requires diagnosis and fixes.
-- The local repository currently has no Git remote configured.
+- Docker startup is fixed: the image installs from the lockfile, starts the emitted entrypoint, waits for healthy dependencies, and exposes a readiness endpoint.
+- A Docker-only seed path works. The full measured seed contains 2,000 vehicles and 1,004,966 telemetry events.
+- Work is on `feat/project-compass`; the local repository currently has no Git remote configured.
+- The initial architecture document is drafted at `docs/ARCHITECTURE.MD`.
 - Branch naming and the final video/document submission method still need confirmation.
 
 ## Scope
@@ -27,10 +29,13 @@ Deliver a narrow, well-tested vertical slice of Project Compass within 48 hours.
 
 ### Additional hardening only after the mandatory slice is green
 
+- Use connectivity time (`receivedAt`) rather than device recording time for offline detection.
 - Enforce one active offline alert per tenant, vehicle, and alert type.
 - Resolve the current offline alert when new telemetry arrives.
 - Allow a genuinely new offline episode within six hours of a resolved episode.
 - Prevent a stale offline sweep from creating an alert after newer connectivity arrives.
+
+These optional fixes must not delay the required tenant-isolation, caching, concurrency, Compose, documentation, or demo work. They do not constitute an end-to-end alert-delivery guarantee.
 
 ### Deliberately out of scope
 
@@ -40,7 +45,8 @@ Deliver a narrow, well-tested vertical slice of Project Compass within 48 hours.
 - Push notifications.
 - Historical exports.
 - A generalized event-sourcing platform.
-- A complete production alert-delivery system.
+- A complete production alert-delivery system or an exactly-once delivery claim.
+- Adding Kafka to the 48-hour slice. Redis Streams is sufficient for the replayable cross-service event path; Kafka remains a future transport candidate if measured throughput, retention, durability, or consumer-count requirements justify it.
 - Unrelated wholesale dependency upgrades.
 
 ## Proposed services and data ownership
@@ -91,9 +97,9 @@ Record:
 
 #### 4. Add tenant ownership
 
-- Introduce tenants and tenant membership.
+- Introduce tenants and tenant membership. For this slice, restrict each user to one tenant; multiple memberships and active-tenant selection are follow-up work.
 - Add tenant ownership to vehicles, telemetry, latest-status records, and alerts.
-- Include tenant and role information in authenticated requests or JWTs.
+- Resolve the user's current tenant and role from server-side membership data on each request. JWTs establish user identity, not tenant authorization.
 - Derive ownership server-side; never trust a tenant ID supplied by a dashboard client.
 
 #### 5. Secure every data-access path
@@ -186,15 +192,16 @@ Also test:
 
 ### Phase 5: Harden and verify
 
-#### 11. Apply focused alert fixes if the core slice is complete
+#### 11. Apply focused alert fixes only if the mandatory slice is complete
 
 - Use connectivity time rather than device recording time for offline detection.
 - Add an active-alert uniqueness constraint and handle duplicate-key races cleanly.
 - Resolve alerts on recovery.
 - Debounce a continuous offline episode rather than suppressing later incidents.
 - Use an atomic state transition so a stale sweep cannot alert after newer connectivity.
+- If implemented, prove the behavior with tests for concurrent sweeps, telemetry arriving during a sweep, recovery, a new episode within six hours of resolution, and delayed/out-of-order telemetry.
 
-Do not expand this into push notifications or a generalized alert-delivery platform.
+Do not expand this into push notifications, Kafka, or a generalized alert-delivery platform. Full delivery reliability remains a separately designed migration phase.
 
 #### 12. Verify the complete Docker system
 
@@ -210,7 +217,7 @@ Build containers
 → Read and populate the dashboard cache
 → Verify immediate invalidation
 → Verify tenant isolation
-→ Verify alert behavior where implemented
+→ Verify alert behavior for any optional hardening implemented
 ```
 
 Run unit tests, integration tests, concurrency tests, type-check, build, and a Compose smoke test.
@@ -247,7 +254,7 @@ Keep the video under five minutes:
 2. **0:40–1:30:** service boundaries and data ownership.
 3. **1:30–2:40:** two-tenant isolation and telemetry/dashboard demo.
 4. **2:40–3:30:** cache invalidation and concurrency regression test.
-5. **3:30–4:30:** trade-offs, limitations, and least-confident decisions.
+5. **3:30–4:30:** trade-offs, limitations, and most/least-confident decisions.
 
 #### 15. Final review and PR
 
@@ -262,8 +269,8 @@ Keep the video under five minutes:
 | Priority | Backlog item | Reason |
 | --- | --- | --- |
 | P0: implement now | Multi-tenant data isolation | Explicit enterprise security blocker and directly related to previous customer churn |
-| P0: next migration phase | Alert delivery reliability | Repeated delayed or missed alert incidents affect platform reliability |
-| P0/P1 | Horizontal scale to approximately 50,000 vehicles | Required for projected growth from signed contracts; validate with measurements |
+| P0: plan for the next migration phase | Alert delivery reliability | Repeated delayed or missed alert incidents affect platform reliability. Correct detection and build the outbox-based delivery pipeline in days 9–13; only optional focused fixes belong in this slice |
+| P0/P1: foundations now, validate in the migration | Horizontal scale to approximately 50,000 vehicles | Required for projected growth from signed contracts. The split, projections, indexes, and cache enable scaling; capacity claims require the measurements planned for days 17–20 |
 | P1 | Audit logging | Prerequisite for regulated industries, but not identified as blocking the current two onboardings |
 | P2 | Custom dashboard widgets | Relevant to customer retention but not a platform-wide blocker |
 | P2/P3 | Historical data export | Limited reporting request without a contractual requirement |
@@ -297,13 +304,14 @@ Use an **expand → backfill → shadow → switch → retire** approach for eac
 - Introduce tenant-scoped Redis caching and generation-based invalidation.
 - Test cache races, missed events, Redis outages, and recovery.
 
-### Days 9–13: Reliable Alerting
+### Days 9–13: Reliable Alert Delivery
 
-- Add a transactional outbox.
-- Publish asynchronously with retries.
-- Make consumers idempotent.
-- Add dead-letter handling, replay tooling, and operational metrics.
-- Extract Alerting only after the reliability semantics work correctly.
+- Establish correct offline-alert semantics and regression coverage before adding delivery guarantees.
+- Add a transactional outbox; a MongoDB replica-set deployment is a prerequisite for multi-document transactions.
+- Publish asynchronously with retries and make consumers idempotent.
+- Add delivery-attempt state, dead-letter handling, replay tooling, reconciliation, and operational metrics.
+- Start with the simplest durable transport that meets requirements. Evaluate Kafka only against measured throughput, retention, durability, and consumer-count needs; it is not a reliability guarantee by itself.
+- Verify defined crash, broker-outage, duplicate-delivery, and consumer-failure scenarios before claiming no lost alerts in those scenarios.
 
 ### Days 14–16: Audit logging
 
@@ -344,6 +352,7 @@ Use an **expand → backfill → shadow → switch → retire** approach for eac
 - [ ] Dashboard reads no longer use the original sequential N+1 query path.
 - [ ] A cached dashboard reflects newer telemetry immediately after invalidation.
 - [ ] The stale-cache concurrency regression test passes.
+- [ ] Any optional offline-alert hardening is separately identified and covered by its own tests.
 - [ ] Unit, integration, type-check, build, and Compose smoke checks pass.
 - [ ] README and architecture/reflection documents are complete.
 - [ ] Demo video is under five minutes.
@@ -353,4 +362,4 @@ Use an **expand → backfill → shadow → switch → retire** approach for eac
 
 ## Guiding rule
 
-Do not start optional features until tenant isolation, service communication, Redis coherence, Docker startup, and their tests are all working.
+Do not start optional features until tenant isolation, service communication, Redis coherence, Docker startup, and their tests are all working. Keep alert delivery reliability and 50,000-vehicle scale validation in the 20-day plan; do not add Kafka or claim those outcomes from the decomposition alone.
