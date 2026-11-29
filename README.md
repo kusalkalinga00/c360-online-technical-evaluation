@@ -15,7 +15,7 @@ Client traffic goes through the gateway on **port 3000**. Each service exposes
 its own port for debugging. Service-to-service calls use `/internal/*` routes
 protected by `x-internal-token`; the gateway does not expose those routes.
 
-Design decisions and trade-offs: [docs/ARCHITECTURE.MD](docs/ARCHITECTURE.MD).
+Architecture, priorities, what this slice finished, and what it left out: [docs/ARCHITECTURE.MD](docs/ARCHITECTURE.MD).
 Request examples for every public route: [docs/API.md](docs/API.md).
 
 ## Requirements
