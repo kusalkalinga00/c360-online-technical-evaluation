@@ -1,16 +1,15 @@
 import { Module } from '@nestjs/common';
-import { MongooseModule } from '@nestjs/mongoose';
 import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
-import { VehiclesModule } from '../vehicles/vehicles.module';
-import { TelemetryEvent, TelemetryEventSchema } from '../ingestion/schemas/telemetry-event.schema';
+import { IdentityClient } from '../shared/clients/identity.client';
+import { TelemetryClient } from '../shared/clients/telemetry.client';
+import { RedisModule } from '../shared/redis/redis.module';
+import { FleetStatusCache } from '../services/operations/cache/fleet-status-cache';
 
 @Module({
-  imports: [
-    VehiclesModule,
-    MongooseModule.forFeature([{ name: TelemetryEvent.name, schema: TelemetryEventSchema }]),
-  ],
+  imports: [RedisModule],
   controllers: [DashboardController],
-  providers: [DashboardService],
+  providers: [DashboardService, IdentityClient, TelemetryClient, FleetStatusCache],
+  exports: [FleetStatusCache],
 })
 export class DashboardModule {}
