@@ -18,7 +18,7 @@
 import 'reflect-metadata';
 import mongoose from 'mongoose';
 import * as bcrypt from 'bcrypt';
-import { hashDeviceKey } from '../src/common/device-key';
+import { hashDeviceKey } from '../src/shared/device-key';
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/vantra';
 
@@ -62,6 +62,7 @@ async function main() {
   await db.collection('telemetryevents').deleteMany({});
   await db.collection('users').deleteMany({});
   await db.collection('alerts').deleteMany({});
+  await db.collection('lateststatuses').deleteMany({});
 
   console.log('Seeding tenants...');
   const tenantResult = await db.collection('tenants').insertMany([
@@ -195,6 +196,44 @@ async function main() {
   }
 
   console.log(`\nInserted ${totalInserted.toLocaleString()} telemetry events total.`);
+
+  console.log('Building the latest-status projection...');
+  const latestStatuses = await db
+    .collection('telemetryevents')
+    .aggregate([
+      // The compound index is { tenantId, vehicleId, recordedAt: -1 }.
+      { $sort: { tenantId: 1, vehicleId: 1, recordedAt: -1 } },
+      {
+        $group: {
+          _id: { tenantId: '$tenantId', vehicleId: '$vehicleId' },
+          doc: { $first: '$$ROOT' },
+          // Connectivity is independent of location: the newest receivedAt
+          // can belong to a different (out-of-order) event.
+          maxReceivedAt: { $max: '$receivedAt' },
+        },
+      },
+      {
+        $replaceRoot: {
+          newRoot: { $mergeObjects: ['$doc', { receivedAt: '$maxReceivedAt' }] },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          tenantId: 1,
+          vehicleId: 1,
+          recordedAt: 1,
+          receivedAt: 1,
+          location: 1,
+          batteryLevel: 1,
+        },
+      },
+    ])
+    .toArray();
+  if (latestStatuses.length > 0) {
+    await db.collection('lateststatuses').insertMany(latestStatuses, { ordered: false });
+  }
+  console.log(`Projected ${latestStatuses.length.toLocaleString()} latest vehicle statuses.`);
 
   console.log('Seeded logins (password: demo-password-123):');
   console.log('  demo@vantra.internal        -> Northbound Logistics (admin)');

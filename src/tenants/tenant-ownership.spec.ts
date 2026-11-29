@@ -2,6 +2,7 @@ import { UserSchema } from '../auth/schemas/user.schema';
 import { VehicleSchema } from '../vehicles/schemas/vehicle.schema';
 import { TelemetryEventSchema } from '../ingestion/schemas/telemetry-event.schema';
 import { AlertSchema } from '../alerting/schemas/alert.schema';
+import { LatestStatusSchema } from '../services/telemetry/latest-status/schemas/latest-status.schema';
 
 /**
  * Regression guard: tenantId must be a real ObjectId path, not Mixed.
@@ -14,6 +15,7 @@ describe('tenant ownership schema definitions', () => {
     ['Vehicle', VehicleSchema],
     ['TelemetryEvent', TelemetryEventSchema],
     ['Alert', AlertSchema],
+    ['LatestStatus', LatestStatusSchema],
   ];
 
   it.each(schemas)('%s defines tenantId as an ObjectId path', (_name, schema) => {

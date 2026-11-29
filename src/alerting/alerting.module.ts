@@ -4,19 +4,13 @@ import { AlertingController } from './alerting.controller';
 import { AlertingService } from './alerting.service';
 import { Alert, AlertSchema } from './schemas/alert.schema';
 import { RecalibrateController } from './admin/recalibrate.controller';
-import { TelemetryEvent, TelemetryEventSchema } from '../ingestion/schemas/telemetry-event.schema';
-import { VehiclesModule } from '../vehicles/vehicles.module';
+import { IdentityClient } from '../shared/clients/identity.client';
+import { TelemetryClient } from '../shared/clients/telemetry.client';
 
 @Module({
-  imports: [
-    MongooseModule.forFeature([
-      { name: Alert.name, schema: AlertSchema },
-      { name: TelemetryEvent.name, schema: TelemetryEventSchema },
-    ]),
-    VehiclesModule,
-  ],
+  imports: [MongooseModule.forFeature([{ name: Alert.name, schema: AlertSchema }])],
   controllers: [AlertingController, RecalibrateController],
-  providers: [AlertingService],
+  providers: [AlertingService, IdentityClient, TelemetryClient],
   exports: [AlertingService],
 })
 export class AlertingModule {}

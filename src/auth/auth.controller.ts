@@ -2,11 +2,11 @@ import { Body, Controller, Post, UseGuards } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 import { AuthRateLimiter } from './auth-rate-limiter';
-import { JwtAuthGuard } from './jwt-auth.guard';
-import { RolesGuard } from './roles.guard';
-import { Roles } from './roles.decorator';
-import { CurrentUser } from './current-user.decorator';
-import { AuthenticatedUser } from './types/authenticated-user';
+import { JwtAuthGuard } from '../shared/auth/jwt-auth.guard';
+import { RolesGuard } from '../shared/auth/roles.guard';
+import { Roles } from '../shared/auth/roles.decorator';
+import { CurrentUser } from '../shared/auth/current-user.decorator';
+import { AuthenticatedUser } from '../shared/auth/authenticated-user';
 
 @Controller('auth')
 export class AuthController {

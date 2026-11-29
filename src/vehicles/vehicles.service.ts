@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Vehicle, VehicleDocument } from './schemas/vehicle.schema';
-import { generateDeviceKey, hashDeviceKey } from '../common/device-key';
+import { generateDeviceKey, hashDeviceKey } from '../shared/device-key';
 
 @Injectable()
 export class VehiclesService {
@@ -41,5 +41,9 @@ export class VehiclesService {
       .findOne({ deviceKeyHash: hashDeviceKey(deviceKey) })
       .select('+deviceKeyHash')
       .exec();
+  }
+
+  findByDeviceKeyHash(deviceKeyHash: string) {
+    return this.vehicleModel.findOne({ deviceKeyHash }).select('+deviceKeyHash').exec();
   }
 }

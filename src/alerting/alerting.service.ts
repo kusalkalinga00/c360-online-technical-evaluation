@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Model } from 'mongoose';
 import { Alert, AlertDocument } from './schemas/alert.schema';
-import { TelemetryEvent, TelemetryEventDocument } from '../ingestion/schemas/telemetry-event.schema';
+import { TelemetryClient } from '../shared/clients/telemetry.client';
 
 const OFFLINE_THRESHOLD_MS = 15 * 60 * 1000; // 15 minutes
 // Widened from 15min -> 6h after ops reported repeated alert noise for
@@ -16,10 +16,7 @@ export class AlertingService {
 
   constructor(
     @InjectModel(Alert.name) private alertModel: Model<AlertDocument>,
-    // Reaching directly into ingestion's collection here rather than going
-    // through IngestionService/VehiclesService - convenient short-term, but
-    // means this module now knows about telemetry's schema shape directly.
-    @InjectModel(TelemetryEvent.name) private telemetryModel: Model<TelemetryEventDocument>,
+    private readonly telemetryClient: TelemetryClient,
   ) {}
 
   async checkVehicleOffline(tenantId: string, vehicleId: string, lastSeenAt: Date) {
@@ -64,25 +61,28 @@ export class AlertingService {
   }
 
   /**
-   * Sweeps every vehicle's most recent telemetry event and raises offline
-   * alerts as needed. Called on a schedule.
+   * Consumes Telemetry's latest-connectivity read model. `receivedAt` is the
+   * connectivity signal: a delayed reading that arrives now proves the vehicle
+   * is online even if its device timestamp is old.
    */
   @Cron(CronExpression.EVERY_5_MINUTES)
   async sweepFleetForOffline() {
     this.logger.debug('Running fleet offline sweep');
-    const tenantIds = await this.telemetryModel.distinct('tenantId').exec();
+    try {
+      const tenantIds = await this.telemetryClient.getTenantIds();
 
-    for (const tenantId of tenantIds) {
-      const vehicleIds: string[] = await this.telemetryModel.distinct('vehicleId', { tenantId }).exec();
-      for (const vehicleId of vehicleIds) {
-        const latest = await this.telemetryModel
-          .findOne({ tenantId, vehicleId })
-          .sort({ recordedAt: -1 })
-          .exec();
-        if (latest) {
-          await this.checkVehicleOffline(tenantId.toString(), vehicleId, latest.recordedAt);
+      for (const tenantId of tenantIds) {
+        const statuses = await this.telemetryClient.getLatestStatuses(tenantId);
+        for (const status of statuses) {
+          if (!status.receivedAt) {
+            continue;
+          }
+          await this.checkVehicleOffline(tenantId, status.vehicleId, new Date(status.receivedAt));
         }
       }
+    } catch (error) {
+      // A Telemetry outage must not turn into an unhandled cron rejection.
+      this.logger.error(`Fleet offline sweep failed: ${(error as Error).message}`);
     }
   }
 }

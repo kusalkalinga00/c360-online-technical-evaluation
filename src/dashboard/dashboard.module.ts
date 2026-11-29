@@ -1,16 +1,11 @@
 import { Module } from '@nestjs/common';
-import { MongooseModule } from '@nestjs/mongoose';
 import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
-import { VehiclesModule } from '../vehicles/vehicles.module';
-import { TelemetryEvent, TelemetryEventSchema } from '../ingestion/schemas/telemetry-event.schema';
+import { IdentityClient } from '../shared/clients/identity.client';
+import { TelemetryClient } from '../shared/clients/telemetry.client';
 
 @Module({
-  imports: [
-    VehiclesModule,
-    MongooseModule.forFeature([{ name: TelemetryEvent.name, schema: TelemetryEventSchema }]),
-  ],
   controllers: [DashboardController],
-  providers: [DashboardService],
+  providers: [DashboardService, IdentityClient, TelemetryClient],
 })
 export class DashboardModule {}

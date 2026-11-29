@@ -5,8 +5,8 @@ import { PassportModule } from '@nestjs/passport';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { User, UserSchema } from './schemas/user.schema';
-import { JwtStrategy } from './jwt.strategy';
-import { RolesGuard } from './roles.guard';
+import { JwtStrategy } from '../shared/auth/jwt.strategy';
+import { RolesGuard } from '../shared/auth/roles.guard';
 
 @Module({
   imports: [

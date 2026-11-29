@@ -218,13 +218,13 @@ A MongoDB transactional outbox requires a replica-set deployment. The target is 
 
 1. **Three direct consumers of telemetry.** Dashboard, alerting, and the drift job all read or write `telemetryevents` directly, and dashboard and alerting each define their own model for it. Extraction must replace all three; moving only ingestion leaves the coupling intact.
 2. **`recordedAt` is mutable.** The hourly drift job rewrites the device timestamp, and both dashboard and alerting sort by it. Any ordering, projection, or invalidation based on `recordedAt` is unstable until raw events are immutable.
-3. **Offline alerts use the wrong time dimension.** The sweep treats `recordedAt` as connectivity, so a reading recorded an hour ago but received now can immediately produce an offline alert. `receivedAt` is the connectivity signal.
+3. **Offline alerts used the wrong time dimension (addressed).** The sweep treated `recordedAt` as connectivity, so a reading recorded an hour ago but received now could immediately produce an offline alert. The split sweep now consumes `receivedAt` from Telemetry's latest-status read model. The drift job still rewrites raw `recordedAt`, which is separate migration work.
 4. **Alert creation is check-then-insert.** Two replicas or overlapping sweeps can both observe no recent alert and insert duplicates; there is no uniqueness constraint on active alerts. A second race lets telemetry arrive between the sweep's read and its insert, creating an alert for a vehicle that is already online.
 5. **Recovery never closes an episode.** Ingestion does not resolve an active offline alert when data arrives; resolution requires a manual admin call.
 6. **The six-hour debounce suppresses genuine new episodes.** The query ignores `resolvedAt` and suppresses any vehicle with any alert in the previous six hours. Commit `3775723` widened the window from 15 minutes and deleted the test asserting a fresh alert after resolution — a documented behavioral regression, not a bug introduced by this work.
 7. **No tenant model at any layer (baseline).** JWT claims omitted tenant and role; vehicle, dashboard, and alert queries were unscoped; public registration granted fleet-wide read access. Tenant ownership, claims, scoping, and admin-only provisioning are implemented in this slice.
 8. **Ingestion was public and remains non-idempotent.** Device authentication and tenant derivation are now enforced, so an arbitrary caller can no longer write telemetry for any vehicle. Retries still create duplicate documents: idempotency keys are migration work, and the seeded duplicates remain the fixture for those tests.
-9. **Dashboard is a sequential N+1, unpaginated.** 2,001 queries at 2,000 vehicles. Caching the result without fixing the query hides the cost between invalidations.
+9. **Dashboard was a sequential N+1 (addressed).** The original endpoint issued one query per vehicle. It now makes two batch calls: the tenant fleet from Identity and the latest-status read model from Telemetry. Locally, 1,001 vehicles went from **3.285s** to **~0.033s**. The response is still unpaginated, and caching is still Phase 4.
 10. **Historical data violates the current schema.** The seed writes missing locations through the raw driver, and battery values changed type over time. New projections must tolerate incomplete and mixed-type records.
 11. **Setup defects masked the baseline.** Wrong entrypoint, missing `.dockerignore`, unused lockfile, and non-gating healthchecks meant a "working" Compose stack could not actually start the app. Fixed in this slice.
 
@@ -242,18 +242,20 @@ A MongoDB transactional outbox requires a replica-set deployment. The target is 
 
 Implemented and covered by tests or the isolation check:
 
-- Tenant ownership on users, vehicles, telemetry, and alerts, with ownership-aware indexes.
+- Three services with exclusive collection ownership: Identity & Fleet, Telemetry, and Fleet Operations, behind an nginx gateway.
+- Service-to-service contracts over `/internal/*` with a separate `x-internal-token`, so public tokens cannot reach internal endpoints.
+- Tenant ownership on users, vehicles, telemetry, alerts, and the latest-status projection, with ownership-aware indexes.
 - `tenantId` and `role` in the JWT; tokens without tenant claims are rejected.
 - Tenant predicates on vehicle, dashboard, alert, ingestion, and admin paths.
 - Cross-tenant reads return `404`; cross-tenant alert reads return no data.
 - Admin-only user provisioning, vehicle creation, and force recalibration.
-- Device-key authentication for ingestion, with the tenant derived from the vehicle and the plaintext key stored only as a hash.
-- A two-tenant seed and `npm run verify:isolation`.
-- A health-gated, reproducible Compose stack.
+- Device-key authentication for ingestion, resolved through Identity; the tenant is derived from the vehicle and the plaintext key is stored only as a hash.
+- A latest-status read model with monotonic location and connectivity semantics, consumed by the dashboard and the offline sweep.
+- A two-tenant seed, `npm run verify:isolation`, and a health-gated Compose stack.
+- Dashboard latency measured at 3.285s (N+1) versus ~0.033s (batch read model) for 1,001 vehicles.
 
 Designed but not implemented in this slice:
 
-- The three-service split and the latest-status projection.
 - Redis dashboard caching with generation-based invalidation and the deterministic stale-write test.
-- Offline-alert semantic fixes (received-time, single active alert, recovery, fresh episodes).
-- Audit logging, transactional outbox, delivery guarantees, and the 50,000-vehicle load test.
+- Offline-alert episode fixes (single active alert, recovery, fresh episodes) and alert delivery guarantees.
+- Audit logging, transactional outbox, and the 50,000-vehicle load test.

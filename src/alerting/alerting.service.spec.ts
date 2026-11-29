@@ -3,7 +3,7 @@ import { AlertingService } from './alerting.service';
 describe('AlertingService debounce', () => {
   let service: AlertingService;
   let alertModel: any;
-  let telemetryModel: any;
+  let telemetryClient: any;
 
   beforeEach(() => {
     alertModel = {
@@ -11,11 +11,11 @@ describe('AlertingService debounce', () => {
       create: jest.fn(),
       find: jest.fn(),
     };
-    telemetryModel = {
-      distinct: jest.fn(),
-      findOne: jest.fn(),
+    telemetryClient = {
+      getTenantIds: jest.fn(),
+      getLatestStatuses: jest.fn(),
     };
-    service = new AlertingService(alertModel, telemetryModel);
+    service = new AlertingService(alertModel, telemetryClient);
   });
 
   it('does not raise a duplicate while an active alert already exists', async () => {
@@ -50,5 +50,20 @@ describe('AlertingService debounce', () => {
         type: 'vehicle-offline',
       }),
     );
+  });
+
+  it('sweeps connectivity time from the latest-status read model', async () => {
+    const receivedAt = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    telemetryClient.getTenantIds.mockResolvedValue(['tenant-1']);
+    telemetryClient.getLatestStatuses.mockResolvedValue([
+      { tenantId: 'tenant-1', vehicleId: 'v1', receivedAt, recordedAt: receivedAt },
+    ]);
+    const check = jest.spyOn(service, 'checkVehicleOffline').mockResolvedValue(null);
+
+    await service.sweepFleetForOffline();
+
+    expect(telemetryClient.getTenantIds).toHaveBeenCalled();
+    expect(telemetryClient.getLatestStatuses).toHaveBeenCalledWith('tenant-1');
+    expect(check).toHaveBeenCalledWith('tenant-1', 'v1', new Date(receivedAt));
   });
 });

@@ -4,7 +4,7 @@ import { Model } from 'mongoose';
 import * as bcrypt from 'bcrypt';
 import { JwtService } from '@nestjs/jwt';
 import { User, UserDocument } from './schemas/user.schema';
-import { UserRole } from './types/authenticated-user';
+import { UserRole } from '../shared/auth/authenticated-user';
 
 @Injectable()
 export class AuthService {

@@ -1,5 +1,5 @@
 import { VehiclesService } from './vehicles.service';
-import { hashDeviceKey } from '../common/device-key';
+import { hashDeviceKey } from '../shared/device-key';
 
 describe('VehiclesService tenant scoping', () => {
   let service: VehiclesService;

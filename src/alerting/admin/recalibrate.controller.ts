@@ -1,11 +1,11 @@
 import { Controller, NotFoundException, Param, Post, UseGuards } from '@nestjs/common';
-import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
-import { RolesGuard } from '../../auth/roles.guard';
-import { Roles } from '../../auth/roles.decorator';
-import { CurrentUser } from '../../auth/current-user.decorator';
-import { AuthenticatedUser } from '../../auth/types/authenticated-user';
+import { JwtAuthGuard } from '../../shared/auth/jwt-auth.guard';
+import { RolesGuard } from '../../shared/auth/roles.guard';
+import { Roles } from '../../shared/auth/roles.decorator';
+import { CurrentUser } from '../../shared/auth/current-user.decorator';
+import { AuthenticatedUser } from '../../shared/auth/authenticated-user';
 import { AlertingService } from '../alerting.service';
-import { VehiclesService } from '../../vehicles/vehicles.service';
+import { IdentityClient } from '../../shared/clients/identity.client';
 
 @Controller('admin/vehicles')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -13,7 +13,7 @@ import { VehiclesService } from '../../vehicles/vehicles.service';
 export class RecalibrateController {
   constructor(
     private readonly alertingService: AlertingService,
-    private readonly vehiclesService: VehiclesService,
+    private readonly identityClient: IdentityClient,
   ) {}
 
   @Post(':vehicleId/force-recalibrate')
@@ -21,7 +21,7 @@ export class RecalibrateController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('vehicleId') vehicleId: string,
   ) {
-    const vehicle = await this.vehiclesService.findByVehicleId(user.tenantId, vehicleId);
+    const vehicle = await this.identityClient.getVehicle(user.tenantId, vehicleId);
     if (!vehicle) {
       throw new NotFoundException('Vehicle not found');
     }

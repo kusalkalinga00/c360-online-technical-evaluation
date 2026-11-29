@@ -5,12 +5,16 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/src/main.js",
-    "start:dev": "ts-node-dev --respawn src/main.ts",
     "seed": "ts-node scripts/seed.ts",
     "verify:isolation": "ts-node scripts/verify-isolation.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "jest"
+    "test": "jest",
+    "start:identity": "node dist/src/services/identity-fleet/main.js",
+    "start:telemetry": "node dist/src/services/telemetry/main.js",
+    "start:operations": "node dist/src/services/operations/main.js",
+    "start:dev:identity": "ts-node-dev --respawn src/services/identity-fleet/main.ts",
+    "start:dev:telemetry": "ts-node-dev --respawn src/services/telemetry/main.ts",
+    "start:dev:operations": "ts-node-dev --respawn src/services/operations/main.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.3.0",

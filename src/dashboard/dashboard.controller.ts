@@ -1,7 +1,7 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CurrentUser } from '../auth/current-user.decorator';
-import { AuthenticatedUser } from '../auth/types/authenticated-user';
+import { JwtAuthGuard } from '../shared/auth/jwt-auth.guard';
+import { CurrentUser } from '../shared/auth/current-user.decorator';
+import { AuthenticatedUser } from '../shared/auth/authenticated-user';
 import { DashboardService } from './dashboard.service';
 
 @Controller('dashboard')

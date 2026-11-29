@@ -1,30 +1,38 @@
 # Vantra
 
-Fleet telemetry backend. NestJS + MongoDB, with Redis provisioned for
-dashboard caching.
+Fleet telemetry backend. NestJS + MongoDB, split into three services and fronted
+by an nginx gateway. Redis is provisioned for dashboard caching.
+
+## Services
+
+| Service | Direct port | Owns | Public routes |
+| --- | --- | --- | --- |
+| Identity & Fleet | `3001` | tenants, users, vehicles, device keys | `/auth`, `/vehicles`, `/health` |
+| Telemetry | `3002` | raw telemetry, latest-status projection, drift job | `/ingestion`, `/health` |
+| Fleet Operations | `3003` | dashboard, alerts | `/dashboard`, `/alerts`, `/admin`, `/health` |
+
+Client traffic goes through the gateway on **port 3000**. Each service exposes
+its own port for debugging. Service-to-service calls use `/internal/*` routes
+protected by `x-internal-token`; the gateway does not expose those routes.
+
+Design decisions and trade-offs: [docs/ARCHITECTURE.MD](docs/ARCHITECTURE.MD).
 
 ## Requirements
 
 - Node.js 20+
 - Docker and Docker Compose v2
 
-## Local setup (no Docker)
-
-1. `npm ci`
-2. `cp .env.example .env`
-3. Start MongoDB and Redis, for example `docker compose up -d mongo redis`
-4. `npm run seed` to populate MongoDB with historical fleet data
-5. `npm run start:dev`
-
 ## Docker
 
 1. `docker compose up --build -d`
 2. Seed the full dataset: `docker compose --profile seed run --rm --build seed`
 3. Check readiness: `curl http://localhost:3000/health`
+4. Check the gateway: `curl http://localhost:3000/gateway-health`
 
-The full seed creates 2,000 vehicles and just over 1,000,000 telemetry
-events, including the duplicates and out-of-order records described below.
-It takes a few minutes.
+The full seed creates two tenants, 2,000 vehicles (1,000 each), and just over
+1,000,000 telemetry events, including the duplicates and out-of-order records
+described below. It takes a few minutes and also builds the latest-status
+projection.
 
 For a smaller dataset during fast iteration:
 
@@ -34,17 +42,26 @@ VANTRA_SEED_VEHICLE_COUNT_OVERRIDE=20 VANTRA_SEED_READINGS_OVERRIDE=50 \
 ```
 
 The seed is destructive: it clears the `tenants`, `vehicles`,
-`telemetryevents`, `users`, and `alerts` collections in the target database
-before inserting. Only run it against a development database.
-
-### Startup and health
-
-The API waits for MongoDB and Redis to report healthy before it starts.
-`GET /health` returns `200` when the API is ready and MongoDB is connected,
-and `503` otherwise.
+`telemetryevents`, `lateststatuses`, `users`, and `alerts` collections in the
+target database before inserting. Only run it against a development database.
 
 To stop the stack, run `docker compose down`. Add `-v` to also delete the
 MongoDB volume.
+
+## Local development (no Docker for the services)
+
+1. `npm ci`
+2. `cp .env.example .env`
+3. Start MongoDB and Redis: `docker compose up -d mongo redis`
+4. `npm run seed`
+5. In three terminals:
+   - `npm run start:dev:identity`
+   - `npm run start:dev:telemetry`
+   - `npm run start:dev:operations`
+
+Locally the services listen on `3001`, `3002`, and `3003`; there is no gateway.
+Keep the `.env` defaults, or export the same `JWT_SECRET` and
+`INTERNAL_SERVICE_TOKEN` for all three processes.
 
 ## Seeded data
 
@@ -55,8 +72,7 @@ The seed intentionally reproduces the kind of data a real fleet accumulates:
 - events missing a field (~1%)
 - string battery values in older history and numeric values in newer history
 
-The seed creates two tenants so isolation can be exercised against realistic
-data. All three logins use the password `demo-password-123`:
+The demo logins all use the password `demo-password-123`:
 
 | Login | Tenant | Role |
 | --- | --- | --- |
@@ -65,25 +81,36 @@ data. All three logins use the password `demo-password-123`:
 | `demo-b@vantra.internal` | Coastal Freight | admin |
 
 Vehicle IDs `VH-00001` through `VH-01000` belong to Northbound; the remainder
-belong to Coastal.
+belong to Coastal. The seed's device keys are `dev-<vehicleId>` for local
+testing only.
 
 ## Multi-tenancy and device credentials
 
 A user belongs to exactly one tenant. The JWT carries `tenantId` and `role`,
-and every vehicle, dashboard, alert, telemetry, and cache key is scoped by the
-tenant in that token. Cross-tenant lookups return `404` rather than `403`, so
-the API does not confirm that another tenant's resource exists. Older tokens
-without tenant claims are rejected.
+and every public and internal read is scoped by the tenant in that token.
+Cross-tenant lookups return `404` rather than `403`, so the API does not confirm
+that another tenant's resource exists. Tokens without tenant claims are
+rejected.
 
-`POST /auth/register` is an administrative endpoint: it requires an admin JWT
-and always provisions the new user into the caller's tenant. A tenant ID is
-never accepted from the request body.
+`POST /auth/register` is administrative: it requires an admin JWT and
+provisions the new user into the caller's tenant. A tenant ID is never accepted
+from the request body.
 
-Telemetry ingestion requires an `x-device-key` header. A device key is bound
-to one vehicle and one tenant; the tenant is derived from that vehicle record.
-Creating a vehicle through the admin API returns the plaintext key exactly
-once, and only its SHA-256 hash is stored. The seed uses deterministic
-`dev-VH-00001` style keys for local testing only.
+Telemetry ingestion requires an `x-device-key` header. A device key is bound to
+one vehicle and one tenant; Telemetry resolves it through Identity & Fleet and
+derives the tenant from the vehicle record. Creating a vehicle through the
+admin API returns the plaintext key exactly once; only its SHA-256 hash is
+stored.
+
+## Latest-status projection
+
+Telemetry maintains one `lateststatuses` document per `(tenantId, vehicleId)`.
+Location follows the newest device timestamp; connectivity follows the newest
+`receivedAt`, so a delayed reading proves the vehicle is online without
+rewriting its location. The dashboard fetches the vehicle list from Identity
+and the read model from Telemetry in two batch calls instead of one query per
+vehicle. At 1,001 vehicles the local dashboard read dropped from **3.285s** to
+**~0.03s**.
 
 ## Tenant isolation check
 
@@ -94,26 +121,25 @@ npm run verify:isolation
 ```
 
 The check logs in as both tenants and asserts that vehicle reads, dashboard
-responses, alerts, ingestion, registration, and admin recalibration stay
-within the caller's tenant. It exits non-zero on failure.
-
-## Design documents
-
-- [Architecture & prioritization](docs/ARCHITECTURE.MD)
+responses, alerts, ingestion, registration, and admin recalibration stay within
+the caller's tenant. It exits non-zero on failure.
 
 ## Scripts
 
-- `npm run start:dev` - run the API locally with hot reload
-- `npm run build` - compile to `dist/`
-- `npm start` - run the compiled API
-- `npm run seed` - populate MongoDB with two tenants, fleet, and telemetry data
+- `npm run build` - compile all services and scripts to `dist/`
+- `npm run start:identity` / `start:telemetry` / `start:operations` - run a compiled service
+- `npm run start:dev:identity` / `start:dev:telemetry` / `start:dev:operations` - hot reload
+- `npm run seed` - populate MongoDB with two tenants, fleet, telemetry, and the projection
 - `npm run verify:isolation` - run the two-tenant isolation checks against a running API
 - `npm test` - run the test suite
 - `npm run typecheck` - type-check without emitting
 
 ## Known issues
 
-This has grown organically over the past several months and hasn't had a
-dedicated cleanup pass. If something in local dev doesn't come up cleanly
-on the first try, it's likely not you - check logs before assuming your
-environment is misconfigured.
+- The JWT carries the role and tenant for its 12-hour lifetime; a membership or
+  role change takes effect on the next token refresh.
+- The drift-correction job still rewrites raw `recordedAt`; the architecture
+  document treats that as migration work.
+- Offline-alert semantics still include the inherited six-hour debounce and
+  check-then-insert behavior; the tenant scoping and connectivity timestamp are
+  fixed, but the episode model is Phase 5 work.

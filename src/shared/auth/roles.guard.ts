@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from './roles.decorator';
-import { AuthenticatedUser, UserRole } from './types/authenticated-user';
+import { AuthenticatedUser, UserRole } from './authenticated-user';
 
 /**
  * Enforces the roles declared with @Roles(...). A route without role metadata

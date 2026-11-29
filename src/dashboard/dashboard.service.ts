@@ -1,36 +1,37 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
-import { VehiclesService } from '../vehicles/vehicles.service';
-import { TelemetryEvent, TelemetryEventDocument } from '../ingestion/schemas/telemetry-event.schema';
+import { IdentityClient } from '../shared/clients/identity.client';
+import { TelemetryClient } from '../shared/clients/telemetry.client';
+import { LatestStatusSummary, VehicleSummary } from '../shared/contracts/types';
 
 @Injectable()
 export class DashboardService {
   constructor(
-    private readonly vehiclesService: VehiclesService,
-    @InjectModel(TelemetryEvent.name) private telemetryModel: Model<TelemetryEventDocument>,
+    private readonly identityClient: IdentityClient,
+    private readonly telemetryClient: TelemetryClient,
   ) {}
 
-  async getFleetOverview(tenantId: string) {
-    return this.vehiclesService.findAll(tenantId);
+  getFleetOverview(tenantId: string): Promise<VehicleSummary[]> {
+    return this.identityClient.getVehicles(tenantId);
   }
 
   /**
    * Returns the latest known telemetry reading for every vehicle in the
-   * caller's fleet. This is the most frequently hit read on the dashboard.
+   * caller's fleet. Two calls instead of one query per vehicle: the vehicle
+   * list comes from Identity & Fleet, the read model from Telemetry.
    */
   async getVehicleStatuses(tenantId: string) {
-    const vehicles = await this.vehiclesService.findAll(tenantId);
-    const statuses: { vehicle: unknown; latest: unknown }[] = [];
-    for (const vehicle of vehicles) {
-      // One query per vehicle - fine for a handful of vehicles in dev,
-      // but this is the hot path so keep an eye on it as fleet size grows.
-      const latest = await this.telemetryModel
-        .findOne({ tenantId, vehicleId: vehicle.vehicleId })
-        .sort({ recordedAt: -1 })
-        .exec();
-      statuses.push({ vehicle, latest });
-    }
-    return statuses;
+    const [vehicles, statuses] = await Promise.all([
+      this.identityClient.getVehicles(tenantId),
+      this.telemetryClient.getLatestStatuses(tenantId),
+    ]);
+
+    const latestByVehicle = new Map<string, LatestStatusSummary>(
+      statuses.map((status) => [status.vehicleId, status]),
+    );
+
+    return vehicles.map((vehicle) => ({
+      vehicle,
+      latest: latestByVehicle.get(vehicle.vehicleId) ?? null,
+    }));
   }
 }

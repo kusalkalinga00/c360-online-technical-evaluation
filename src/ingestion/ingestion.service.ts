@@ -9,13 +9,16 @@ import { Model } from 'mongoose';
 import { TelemetryEvent, TelemetryEventDocument } from './schemas/telemetry-event.schema';
 import { IngestTelemetryDto } from './dto/ingest-telemetry.dto';
 import { isNotFuture, isPlausibleCoordinate } from './ingestion.validators';
-import { VehiclesService } from '../vehicles/vehicles.service';
+import { IdentityClient } from '../shared/clients/identity.client';
+import { hashDeviceKey } from '../shared/device-key';
+import { LatestStatusService } from '../services/telemetry/latest-status/latest-status.service';
 
 @Injectable()
 export class IngestionService {
   constructor(
     @InjectModel(TelemetryEvent.name) private telemetryModel: Model<TelemetryEventDocument>,
-    private readonly vehiclesService: VehiclesService,
+    private readonly latestStatusService: LatestStatusService,
+    private readonly identityClient: IdentityClient,
   ) {}
 
   async ingest(dto: IngestTelemetryDto, deviceKey?: string) {
@@ -23,7 +26,10 @@ export class IngestionService {
       throw new UnauthorizedException('Missing device credentials');
     }
 
-    const vehicle = await this.vehiclesService.findByDeviceKey(deviceKey);
+    // Device credentials are owned by Identity & Fleet. Only the hash crosses
+    // the service boundary; the plaintext key never leaves the device and this
+    // service.
+    const vehicle = await this.identityClient.resolveDeviceKey(hashDeviceKey(deviceKey));
     if (!vehicle) {
       throw new UnauthorizedException('Invalid device credentials');
     }
@@ -42,12 +48,22 @@ export class IngestionService {
       throw new BadRequestException('recordedAt cannot be in the future');
     }
 
+    const recordedAt = new Date(dto.recordedAt);
     const event = await this.telemetryModel.create({
       tenantId: vehicle.tenantId,
       vehicleId: vehicle.vehicleId,
-      recordedAt: new Date(dto.recordedAt),
+      recordedAt,
       location: { lat: dto.lat, lng: dto.lng },
     });
+
+    await this.latestStatusService.record({
+      tenantId: event.tenantId,
+      vehicleId: event.vehicleId,
+      recordedAt: event.recordedAt,
+      receivedAt: event.receivedAt ?? new Date(),
+      location: { lat: dto.lat, lng: dto.lng },
+    });
+
     return event;
   }
 }

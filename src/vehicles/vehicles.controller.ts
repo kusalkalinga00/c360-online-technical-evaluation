@@ -7,11 +7,11 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
-import { CurrentUser } from '../auth/current-user.decorator';
-import { AuthenticatedUser } from '../auth/types/authenticated-user';
+import { JwtAuthGuard } from '../shared/auth/jwt-auth.guard';
+import { RolesGuard } from '../shared/auth/roles.guard';
+import { Roles } from '../shared/auth/roles.decorator';
+import { CurrentUser } from '../shared/auth/current-user.decorator';
+import { AuthenticatedUser } from '../shared/auth/authenticated-user';
 import { VehiclesService } from './vehicles.service';
 
 @Controller('vehicles')
