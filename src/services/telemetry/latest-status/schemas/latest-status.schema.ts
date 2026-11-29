@@ -28,6 +28,14 @@ export class LatestStatus {
 
   @Prop({ type: Object, default: null })
   batteryLevel: string | number | null;
+
+  /**
+   * Monotonic per vehicle. Each committed update adds one, including an
+   * out-of-order event that only advances connectivity. Operations ignores a
+   * latest.changed event at or below the version it has already applied.
+   */
+  @Prop({ type: Number, default: 0 })
+  version: number;
 }
 
 export const LatestStatusSchema = SchemaFactory.createForClass(LatestStatus);

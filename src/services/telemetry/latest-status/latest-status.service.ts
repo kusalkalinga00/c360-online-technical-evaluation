@@ -15,6 +15,12 @@ export interface RecordLatestStatusInput {
   batteryLevel?: string | number;
 }
 
+export interface LatestStatusUpdate {
+  version: number;
+  recordedAt: Date;
+  receivedAt: Date;
+}
+
 @Injectable()
 export class LatestStatusService {
   constructor(
@@ -22,7 +28,20 @@ export class LatestStatusService {
     private readonly latestStatusModel: Model<LatestStatusDocument>,
   ) {}
 
-  async record(input: RecordLatestStatusInput): Promise<void> {
+  async record(input: RecordLatestStatusInput): Promise<LatestStatusUpdate> {
+    try {
+      return await this.write(input);
+    } catch (error) {
+      // Two concurrent first-writes can race the unique index. The second
+      // attempt becomes a normal update.
+      if ((error as { code?: number }).code === 11000) {
+        return this.write(input);
+      }
+      throw error;
+    }
+  }
+
+  private async write(input: RecordLatestStatusInput): Promise<LatestStatusUpdate> {
     const pipeline = [
       {
         $set: {
@@ -47,31 +66,25 @@ export class LatestStatusService {
           recordedAt: { $max: ['$recordedAt', input.recordedAt] },
           // Connectivity always advances, even for an out-of-order event.
           receivedAt: { $max: ['$receivedAt', input.receivedAt] },
+          version: { $add: [{ $ifNull: ['$version', 0] }, 1] },
         },
       },
     ];
 
-    try {
-      await this.latestStatusModel
-        .findOneAndUpdate({ tenantId: input.tenantId, vehicleId: input.vehicleId }, pipeline, {
-          upsert: true,
-          new: true,
-        })
-        .exec();
-    } catch (error) {
-      // Two concurrent first-writes can race the unique index. The second
-      // retry becomes a normal update.
-      if ((error as { code?: number }).code === 11000) {
-        await this.latestStatusModel
-          .findOneAndUpdate({ tenantId: input.tenantId, vehicleId: input.vehicleId }, pipeline, {
-            upsert: true,
-            new: true,
-          })
-          .exec();
-        return;
-      }
-      throw error;
+    const updated = await this.latestStatusModel
+      .findOneAndUpdate({ tenantId: input.tenantId, vehicleId: input.vehicleId }, pipeline, {
+        upsert: true,
+        new: true,
+      })
+      .exec();
+    if (!updated) {
+      throw new Error('latest-status update did not return a document');
     }
+    return {
+      version: updated.version,
+      recordedAt: updated.recordedAt ?? input.recordedAt,
+      receivedAt: updated.receivedAt ?? input.receivedAt,
+    };
   }
 
   findForTenant(tenantId: string) {

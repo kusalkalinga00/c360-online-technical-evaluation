@@ -12,6 +12,7 @@ import { isNotFuture, isPlausibleCoordinate } from './ingestion.validators';
 import { IdentityClient } from '../shared/clients/identity.client';
 import { hashDeviceKey } from '../shared/device-key';
 import { LatestStatusService } from '../services/telemetry/latest-status/latest-status.service';
+import { LatestChangedPublisher } from '../services/telemetry/latest-changed/latest-changed.publisher';
 
 @Injectable()
 export class IngestionService {
@@ -19,6 +20,7 @@ export class IngestionService {
     @InjectModel(TelemetryEvent.name) private telemetryModel: Model<TelemetryEventDocument>,
     private readonly latestStatusService: LatestStatusService,
     private readonly identityClient: IdentityClient,
+    private readonly latestChanged: LatestChangedPublisher,
   ) {}
 
   async ingest(dto: IngestTelemetryDto, deviceKey?: string) {
@@ -56,12 +58,23 @@ export class IngestionService {
       location: { lat: dto.lat, lng: dto.lng },
     });
 
-    await this.latestStatusService.record({
+    const projection = await this.latestStatusService.record({
       tenantId: event.tenantId,
       vehicleId: event.vehicleId,
       recordedAt: event.recordedAt,
       receivedAt: event.receivedAt ?? new Date(),
       location: { lat: dto.lat, lng: dto.lng },
+    });
+
+    // After both commits. A missed publish is repaired by reconciliation;
+    // it must not fail the device write or pretend the publish is atomic.
+    await this.latestChanged.publish({
+      eventId: String(event._id),
+      tenantId: String(event.tenantId),
+      vehicleId: event.vehicleId,
+      version: projection.version,
+      recordedAt: new Date(event.recordedAt).toISOString(),
+      receivedAt: new Date(event.receivedAt ?? projection.receivedAt).toISOString(),
     });
 
     return event;

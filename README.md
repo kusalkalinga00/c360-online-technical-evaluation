@@ -112,6 +112,25 @@ and the read model from Telemetry in two batch calls instead of one query per
 vehicle. At 1,001 vehicles the local dashboard read dropped from **3.285s** to
 **~0.03s**.
 
+## Dashboard cache
+
+Fleet Operations caches `GET /dashboard/vehicle-statuses` in Redis under the
+tenant and a generation counter:
+
+```text
+ops:{tenantId}:generation
+ops:{tenantId}:vehicle-statuses:{generation}
+```
+
+Telemetry appends `latest.changed` to the Redis stream `telemetry:latest.changed`
+only after the raw event and the latest-status projection have committed.
+Operations applies each event id once, ignores a version it has already
+applied, and increments that tenant's generation. The next dashboard read
+misses and rebuilds. A read stores its result only under the generation it
+saw at the start, so a slow response cannot write stale data into the new
+generation. Entries expire after 45 seconds, which only bounds a lost
+notification. If Redis is down, the dashboard reads the projection directly.
+
 ## Tenant isolation check
 
 With the stack running and the full seed applied:
@@ -143,3 +162,6 @@ the caller's tenant. It exits non-zero on failure.
 - Offline-alert semantics still include the inherited six-hour debounce and
   check-then-insert behavior; the tenant scoping and connectivity timestamp are
   fixed, but the episode model is Phase 5 work.
+- A crash after the telemetry commit and before `latest.changed` is published
+  can leave a dashboard cache stale until reconciliation (about 30 seconds) or
+  the 45-second TTL. Publication is at-least-once, not atomic with MongoDB.

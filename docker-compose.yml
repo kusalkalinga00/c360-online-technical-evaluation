@@ -56,9 +56,12 @@ services:
       MONGO_URI: mongodb://mongo:27017/vantra
       INTERNAL_SERVICE_TOKEN: local-internal-token
       IDENTITY_SERVICE_URL: http://identity-fleet:3001
+      REDIS_URL: redis://redis:6379
       PORT: "3002"
     depends_on:
       mongo:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       identity-fleet:
         condition: service_healthy
@@ -87,9 +90,12 @@ services:
       INTERNAL_SERVICE_TOKEN: local-internal-token
       IDENTITY_SERVICE_URL: http://identity-fleet:3001
       TELEMETRY_SERVICE_URL: http://telemetry:3002
+      REDIS_URL: redis://redis:6379
       PORT: "3003"
     depends_on:
       mongo:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       identity-fleet:
         condition: service_healthy

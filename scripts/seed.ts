@@ -226,6 +226,7 @@ async function main() {
           receivedAt: 1,
           location: 1,
           batteryLevel: 1,
+          version: { $literal: 1 },
         },
       },
     ])

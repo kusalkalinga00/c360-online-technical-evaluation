@@ -132,7 +132,7 @@ Each extraction follows **expand → backfill → shadow → switch → retire**
 
 Rollback strategy per phase: keep the old path deployed behind a feature flag, dual-write only where the database shape changes, and use contract tests to prove the new service returns equivalent results before switching reads.
 
-## 6. Caching and invalidation after decomposition (Designed)
+## 6. Caching and invalidation after decomposition (Implemented)
 
 The dashboard is the frequently read, expensive path. Cache the tenant-scoped response, not raw telemetry.
 
@@ -151,7 +151,7 @@ Flow:
 
 Rules and failure behavior:
 
-- **Invalidation is event-driven; TTL is a backstop** (for example 30–60 seconds), not the mechanism.
+- **Invalidation is event-driven; TTL is a backstop** (45 seconds), not the mechanism.
 - **Only the affected tenant's keys are invalidated.** There is no global cache key.
 - **Redis unavailable:** read through to MongoDB and serve correctly, slower. Cache is never the only copy.
 - **Publish failure window:** committing MongoDB and then publishing to Redis is not atomic. A crash between those operations can lose the change notification; TTL and reconciliation bound and repair the resulting staleness rather than claiming exactly-once publication.
@@ -159,7 +159,9 @@ Rules and failure behavior:
 - **Operations restart:** persist the last applied stream event ID and resume from it. If that position is unavailable or the stream has been trimmed, rebuild Operations state from Telemetry's latest-status API and advance the tenant generation. Plain Pub/Sub is rejected because it has no replay offset and would strand stale data after a restart.
 - **Duplicate delivery:** event IDs make application idempotent; replay must be safe.
 
-## 7. The cross-service consistency problem (Designed)
+The stream is `telemetry:latest.changed` (capped near 100,000 entries). Operations stores the resume cursor at `ops:stream:last-id` and a per-vehicle high-watermark at `ops:{tenantId}:version:{vehicleId}`. Applied event IDs expire after 24 hours; the version check remains the ordering guard. Every 30 seconds Operations compares those watermarks with Telemetry and advances a tenant generation only when the projection is ahead. Telemetry publishes only after the raw event and the projection commit; a publish failure is logged and does not fail the device write.
+
+## 7. The cross-service consistency problem (Implemented)
 
 Once dashboard reads live in Operations and telemetry writes live in Telemetry, a read can interleave with a write:
 
@@ -172,7 +174,7 @@ Without protection, step 4 can repopulate stale data under the live generation. 
 
 Rejected alternatives: a distributed lock serializes all dashboard reads and adds a new failure mode; delete-on-write still lets the stale write land after the delete; TTL alone allows unbounded staleness.
 
-This is proven with a deterministic test that pauses the Operations read after it has captured old data, commits and applies a newer event, then releases the read and asserts the next request sees the new data. Related alert races—check-then-insert creation and telemetry arriving between the sweep's read and insert—are optional hardening after the mandatory slice is green. If included, they are addressed with an atomic transition plus a partial unique index on active alerts and covered by focused concurrency tests.
+This is proven by `src/services/operations/cache/cache-coherence.spec.ts`. The test pauses the Operations read after it has captured old data, applies a newer event, then releases the read and asserts the stale payload is not stored under the new generation and the next request sees the new data. The same suite covers duplicate delivery, out-of-order versions, immediate freshness, restart rebuild, missed-event reconciliation, a Redis outage, and two populated tenant caches. Related alert races—check-then-insert creation and telemetry arriving between the sweep's read and insert—are optional hardening after the mandatory slice is green. If included, they are addressed with an atomic transition plus a partial unique index on active alerts and covered by focused concurrency tests.
 
 ## 8. Tenant isolation design (Designed)
 
@@ -224,7 +226,7 @@ A MongoDB transactional outbox requires a replica-set deployment. The target is 
 6. **The six-hour debounce suppresses genuine new episodes.** The query ignores `resolvedAt` and suppresses any vehicle with any alert in the previous six hours. Commit `3775723` widened the window from 15 minutes and deleted the test asserting a fresh alert after resolution — a documented behavioral regression, not a bug introduced by this work.
 7. **No tenant model at any layer (baseline).** JWT claims omitted tenant and role; vehicle, dashboard, and alert queries were unscoped; public registration granted fleet-wide read access. Tenant ownership, claims, scoping, and admin-only provisioning are implemented in this slice.
 8. **Ingestion was public and remains non-idempotent.** Device authentication and tenant derivation are now enforced, so an arbitrary caller can no longer write telemetry for any vehicle. Retries still create duplicate documents: idempotency keys are migration work, and the seeded duplicates remain the fixture for those tests.
-9. **Dashboard was a sequential N+1 (addressed).** The original endpoint issued one query per vehicle. It now makes two batch calls: the tenant fleet from Identity and the latest-status read model from Telemetry. Locally, 1,001 vehicles went from **3.285s** to **~0.033s**. The response is still unpaginated, and caching is still Phase 4.
+9. **Dashboard was a sequential N+1 (addressed).** The original endpoint issued one query per vehicle. It now makes two batch calls: the tenant fleet from Identity and the latest-status read model from Telemetry, and Fleet Operations caches that joined response under a tenant generation. Locally, 1,001 vehicles went from **3.285s** to **~0.033s** before caching. The response is still unpaginated.
 10. **Historical data violates the current schema.** The seed writes missing locations through the raw driver, and battery values changed type over time. New projections must tolerate incomplete and mixed-type records.
 11. **Setup defects masked the baseline.** Wrong entrypoint, missing `.dockerignore`, unused lockfile, and non-gating healthchecks meant a "working" Compose stack could not actually start the app. Fixed in this slice.
 
@@ -253,9 +255,9 @@ Implemented and covered by tests or the isolation check:
 - A latest-status read model with monotonic location and connectivity semantics, consumed by the dashboard and the offline sweep.
 - A two-tenant seed, `npm run verify:isolation`, and a health-gated Compose stack.
 - Dashboard latency measured at 3.285s (N+1) versus ~0.033s (batch read model) for 1,001 vehicles.
+- Redis dashboard caching with generation-based invalidation. Telemetry publishes `latest.changed` after commit; Operations applies it idempotently and advances only that tenant's generation. The deterministic stale-write test, duplicate and out-of-order delivery, restart rebuild, reconciliation, and Redis-down fallback are covered in `cache-coherence.spec.ts`.
 
 Designed but not implemented in this slice:
 
-- Redis dashboard caching with generation-based invalidation and the deterministic stale-write test.
 - Offline-alert episode fixes (single active alert, recovery, fresh episodes) and alert delivery guarantees.
 - Audit logging, transactional outbox, and the 50,000-vehicle load test.
