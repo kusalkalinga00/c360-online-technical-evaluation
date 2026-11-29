@@ -16,6 +16,7 @@ its own port for debugging. Service-to-service calls use `/internal/*` routes
 protected by `x-internal-token`; the gateway does not expose those routes.
 
 Design decisions and trade-offs: [docs/ARCHITECTURE.MD](docs/ARCHITECTURE.MD).
+Request examples for every public route: [docs/API.md](docs/API.md).
 
 ## Requirements
 
@@ -42,8 +43,9 @@ VANTRA_SEED_VEHICLE_COUNT_OVERRIDE=20 VANTRA_SEED_READINGS_OVERRIDE=50 \
 ```
 
 The seed is destructive: it clears the `tenants`, `vehicles`,
-`telemetryevents`, `lateststatuses`, `users`, and `alerts` collections in the
-target database before inserting. Only run it against a development database.
+`telemetryevents`, `lateststatuses`, `users`, `alerts`, and `offlineepisodes`
+collections in the target database before inserting. Only run it against a
+development database.
 
 To stop the stack, run `docker compose down`. Add `-v` to also delete the
 MongoDB volume.
@@ -159,9 +161,9 @@ the caller's tenant. It exits non-zero on failure.
   role change takes effect on the next token refresh.
 - The drift-correction job still rewrites raw `recordedAt`; the architecture
   document treats that as migration work.
-- Offline-alert semantics still include the inherited six-hour debounce and
-  check-then-insert behavior; the tenant scoping and connectivity timestamp are
-  fixed, but the episode model is Phase 5 work.
+- Offline detection closes an episode when connectivity returns, and a new
+  episode can alert again inside six hours. Nothing delivers that alert to an
+  inbox or push channel; delivery remains migration work.
 - A crash after the telemetry commit and before `latest.changed` is published
   can leave a dashboard cache stale until reconciliation (about 30 seconds) or
   the 45-second TTL. Publication is at-least-once, not atomic with MongoDB.

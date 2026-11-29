@@ -252,6 +252,29 @@ describe('dashboard cache coherence', () => {
     expect(telemetry.getLatestStatuses).toHaveBeenCalledWith('tenant-a');
   });
 
+  it('notes connectivity for a new event and again for a duplicate delivery', async () => {
+    const { redis, telemetry } = setup();
+    const alerting = { noteConnectivity: jest.fn().mockResolvedValue(undefined) };
+    const consumer = new LatestChangedConsumer(redis, redis, telemetry as any, new FleetStatusCache(redis), alerting as any);
+    const fields = {
+      eventId: 'e1',
+      tenantId: 'tenant-a',
+      vehicleId: 'VH-00001',
+      version: '2',
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      receivedAt: '2026-01-01T00:00:01.000Z',
+    };
+    await redis.xadd(LATEST_CHANGED_STREAM, fields);
+    await redis.xadd(LATEST_CHANGED_STREAM, fields);
+
+    expect(await consumer.consumeAvailable(0)).toBe(2);
+
+    expect(alerting.noteConnectivity).toHaveBeenCalledTimes(2);
+    expect(alerting.noteConnectivity).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'tenant-a', vehicleId: 'VH-00001', version: 2 }),
+    );
+  });
+
   it('advances a tenant generation when reconciliation finds a newer projection version', async () => {
     const { redis, telemetry, consumer, cache } = setup();
     await redis.set(vehicleVersionKey('tenant-a', 'VH-00001'), '1');

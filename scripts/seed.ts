@@ -62,6 +62,7 @@ async function main() {
   await db.collection('telemetryevents').deleteMany({});
   await db.collection('users').deleteMany({});
   await db.collection('alerts').deleteMany({});
+  await db.collection('offlineepisodes').deleteMany({});
   await db.collection('lateststatuses').deleteMany({});
 
   console.log('Seeding tenants...');

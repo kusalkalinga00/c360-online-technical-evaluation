@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { TelemetryClient } from '../../../shared/clients/telemetry.client';
 import {
   APPLIED_EVENT_TTL_SECONDS,
@@ -13,6 +13,7 @@ import {
   generationKey,
   vehicleVersionKey,
 } from '../../../shared/redis/redis.commands';
+import { AlertingService } from '../../../alerting/alerting.service';
 import { FleetStatusCache } from './fleet-status-cache';
 
 const RECONCILE_INTERVAL_MS = 30_000;
@@ -31,6 +32,7 @@ export class LatestChangedConsumer implements OnModuleInit, OnModuleDestroy {
     @Inject(REDIS_BLOCKING) private readonly blocking: RedisCommands,
     private readonly telemetry: TelemetryClient,
     private readonly cache: FleetStatusCache,
+    @Optional() private readonly alerting?: AlertingService,
   ) {}
 
   onModuleInit(): void {
@@ -106,6 +108,7 @@ export class LatestChangedConsumer implements OnModuleInit, OnModuleDestroy {
         );
         if (moved) {
           advanced = true;
+          await this.noteEpisode(tenantId, status.vehicleId, status.version, status.receivedAt);
         }
       }
       if (advanced) {
@@ -127,7 +130,12 @@ export class LatestChangedConsumer implements OnModuleInit, OnModuleDestroy {
       if (!event) {
         this.logger.warn(`dropping malformed latest.changed ${entry.id}`);
       } else {
-        await this.apply(event);
+        const outcome = await this.apply(event);
+        // A retried event is a duplicate. Noting it again is safe, and skipping
+        // it would drop recovery if the process died after the Redis apply.
+        if (outcome === 'applied' || outcome === 'duplicate') {
+          await this.noteEpisode(event.tenantId, event.vehicleId, event.version, event.receivedAt);
+        }
       }
       await this.redis.set(STREAM_CURSOR_KEY, entry.id);
     }
@@ -146,6 +154,7 @@ export class LatestChangedConsumer implements OnModuleInit, OnModuleDestroy {
           vehicleVersionKey(tenantId, status.vehicleId),
           status.version,
         );
+        await this.noteEpisode(tenantId, status.vehicleId, status.version, status.receivedAt);
       }
       await this.cache.bumpGeneration(tenantId);
     }
@@ -167,6 +176,22 @@ export class LatestChangedConsumer implements OnModuleInit, OnModuleDestroy {
         await sleep(1000);
       }
     }
+  }
+
+  private async noteEpisode(
+    tenantId: string,
+    vehicleId: string,
+    version: number,
+    receivedAt: string | null | undefined,
+  ): Promise<void> {
+    if (!this.alerting || !receivedAt) {
+      return;
+    }
+    const parsed = new Date(receivedAt);
+    if (Number.isNaN(parsed.getTime())) {
+      return;
+    }
+    await this.alerting.noteConnectivity({ tenantId, vehicleId, version, receivedAt: parsed });
   }
 
   private async safeReconcile(): Promise<void> {

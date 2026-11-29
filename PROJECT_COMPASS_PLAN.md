@@ -201,7 +201,7 @@ Also test:
 - Use an atomic state transition so a stale sweep cannot alert after newer connectivity.
 - If implemented, prove the behavior with tests for concurrent sweeps, telemetry arriving during a sweep, recovery, a new episode within six hours of resolution, and delayed/out-of-order telemetry.
 
-Do not expand this into push notifications, Kafka, or a generalized alert-delivery platform. Full delivery reliability remains a separately designed migration phase.
+**Status:** the detection fixes above are implemented. Fleet Operations stores an `offlineepisodes` watermark, claims an alert with a compare-and-set, and resolves it from `latest.changed`. Tests live in `src/alerting/alerting.service.spec.ts`. Push notifications, Kafka, and an end-to-end delivery guarantee are not implemented.
 
 #### 12. Verify the complete Docker system
 
@@ -352,7 +352,7 @@ Use an **expand → backfill → shadow → switch → retire** approach for eac
 - [ ] Dashboard reads no longer use the original sequential N+1 query path.
 - [ ] A cached dashboard reflects newer telemetry immediately after invalidation.
 - [ ] The stale-cache concurrency regression test passes.
-- [ ] Any optional offline-alert hardening is separately identified and covered by its own tests.
+- [x] Any optional offline-alert hardening is separately identified and covered by its own tests.
 - [ ] Unit, integration, type-check, build, and Compose smoke checks pass.
 - [ ] README and architecture/reflection documents are complete.
 - [ ] Demo video is under five minutes.

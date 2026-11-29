@@ -186,19 +186,20 @@ This is proven by `src/services/operations/cache/cache-coherence.spec.ts`. The t
 - Indexes are ownership-aware, for example `{ tenantId, vehicleId, recordedAt: -1 }`, and do not rely on caller-supplied vehicle IDs being globally trustworthy.
 - Administrative operations require an explicit role check: user provisioning, vehicle creation, and force recalibration are admin-only.
 
-## 9. Alert reliability: optional hardening now, delivery guarantee in the migration (Designed)
+## 9. Alert reliability: detection implemented, delivery guarantee in the migration (Implemented / Designed)
 
-Alert **detection** and alert **delivery** are separate reliability problems. The current incidents can arise before any delivery transport is involved: the sweep uses the wrong timestamp, suppresses new episodes, and performs non-atomic state transitions. Adding Kafka would not fix those defects. The mandatory 48-hour slice remains tenant isolation; the following detection fixes are optional after its tests, caching, concurrency checks, Compose setup, and documentation are green.
+Alert **detection** and alert **delivery** are separate reliability problems. Detection is implemented in Fleet Operations. Delivery to an external channel is still migration work. Adding Kafka would not have fixed the detection defects, and it is not part of this slice.
 
-### Optional offline-alert hardening after the mandatory slice
+### Offline-alert detection (Implemented)
 
 - Raw `recordedAt` remains immutable. Latest connectivity advances by `receivedAt`; an older device timestamp received now still proves current connectivity, while an older event must not replace a newer location.
-- Fleet Operations maintains connectivity and offline-episode state per `(tenantId, vehicleId)` with the last applied telemetry version.
-- A partial unique index permits only one active alert per `(tenantId, vehicleId, type)` where `resolvedAt` is null. Duplicate-key races are handled as an expected outcome, not an unhandled error.
-- New connectivity resolves the active offline episode. Debounce applies to a continuous episode, so a genuinely new episode after recovery can alert within six hours.
-- The sweep uses an atomic compare-and-set based on the version and connectivity time it evaluated. If newer telemetry has arrived, the transition matches nothing and no stale alert is created.
+- Fleet Operations keeps an `offlineepisodes` document per `(tenantId, vehicleId)` with the last applied projection version and `receivedAt`. `latest.changed` updates it after the cache generation advances. Reconciliation and a stream rebuild do the same.
+- A partial unique index permits only one active alert per `(tenantId, vehicleId, type)` where `resolvedAt` is null. A duplicate-key error is treated as "the episode is already open": the sweep keeps the existing alert and does not fail the cron.
+- New connectivity at a newer version resolves the active offline episode, including an alert that was inserted before an episode document existed. An older version does not resolve it and does not rewind `receivedAt`.
+- Debounce applies to the continuous episode. A vehicle that recovers and then goes offline again can raise a new alert inside six hours. The previous blanket six-hour suppression is gone.
+- The sweep reads the projection, then claims an alert only while the episode still has that version and `receivedAt` and no active alert. Connectivity that arrives during the sweep moves the episode first, so the claim matches nothing.
 
-If this optional hardening is included, verification requires tests covering concurrent sweeps, telemetry arriving during a sweep, recovery, a fresh episode within six hours of resolution, duplicate delivery, and delayed/out-of-order telemetry. Otherwise these behaviors remain explicit migration work, not implied completed features.
+`src/alerting/alerting.service.spec.ts` covers concurrent sweeps, telemetry arriving during a sweep, recovery, a fresh episode after a recent resolution, duplicate observations, a delayed reading received now, and the duplicate-key path. The stream consumer notes connectivity on the first delivery and on a duplicate.
 
 ### Full delivery guarantee in the migration
 
@@ -221,9 +222,9 @@ A MongoDB transactional outbox requires a replica-set deployment. The target is 
 1. **Three direct consumers of telemetry.** Dashboard, alerting, and the drift job all read or write `telemetryevents` directly, and dashboard and alerting each define their own model for it. Extraction must replace all three; moving only ingestion leaves the coupling intact.
 2. **`recordedAt` is mutable.** The hourly drift job rewrites the device timestamp, and both dashboard and alerting sort by it. Any ordering, projection, or invalidation based on `recordedAt` is unstable until raw events are immutable.
 3. **Offline alerts used the wrong time dimension (addressed).** The sweep treated `recordedAt` as connectivity, so a reading recorded an hour ago but received now could immediately produce an offline alert. The split sweep now consumes `receivedAt` from Telemetry's latest-status read model. The drift job still rewrites raw `recordedAt`, which is separate migration work.
-4. **Alert creation is check-then-insert.** Two replicas or overlapping sweeps can both observe no recent alert and insert duplicates; there is no uniqueness constraint on active alerts. A second race lets telemetry arrive between the sweep's read and its insert, creating an alert for a vehicle that is already online.
-5. **Recovery never closes an episode.** Ingestion does not resolve an active offline alert when data arrives; resolution requires a manual admin call.
-6. **The six-hour debounce suppresses genuine new episodes.** The query ignores `resolvedAt` and suppresses any vehicle with any alert in the previous six hours. Commit `3775723` widened the window from 15 minutes and deleted the test asserting a fresh alert after resolution — a documented behavioral regression, not a bug introduced by this work.
+4. **Alert creation was check-then-insert (addressed).** Overlapping sweeps could both insert, and a reading could arrive between the sweep's read and its insert. The sweep now compare-and-sets the episode document, and a partial unique index rejects a second active alert.
+5. **Recovery never closed an episode (addressed).** A newer `latest.changed` resolves the active offline alert. Manual force-recalibration still clears it as well.
+6. **The six-hour debounce suppressed genuine new episodes (addressed).** Commit `3775723` ignored `resolvedAt` and blocked any later incident for six hours. Debounce now covers only the open episode, so a recovered vehicle can alert again immediately once it has been offline for 15 minutes.
 7. **No tenant model at any layer (baseline).** JWT claims omitted tenant and role; vehicle, dashboard, and alert queries were unscoped; public registration granted fleet-wide read access. Tenant ownership, claims, scoping, and admin-only provisioning are implemented in this slice.
 8. **Ingestion was public and remains non-idempotent.** Device authentication and tenant derivation are now enforced, so an arbitrary caller can no longer write telemetry for any vehicle. Retries still create duplicate documents: idempotency keys are migration work, and the seeded duplicates remain the fixture for those tests.
 9. **Dashboard was a sequential N+1 (addressed).** The original endpoint issued one query per vehicle. It now makes two batch calls: the tenant fleet from Identity and the latest-status read model from Telemetry, and Fleet Operations caches that joined response under a tenant generation. Locally, 1,001 vehicles went from **3.285s** to **~0.033s** before caching. The response is still unpaginated.
@@ -256,8 +257,9 @@ Implemented and covered by tests or the isolation check:
 - A two-tenant seed, `npm run verify:isolation`, and a health-gated Compose stack.
 - Dashboard latency measured at 3.285s (N+1) versus ~0.033s (batch read model) for 1,001 vehicles.
 - Redis dashboard caching with generation-based invalidation. Telemetry publishes `latest.changed` after commit; Operations applies it idempotently and advances only that tenant's generation. The deterministic stale-write test, duplicate and out-of-order delivery, restart rebuild, reconciliation, and Redis-down fallback are covered in `cache-coherence.spec.ts`.
+- Offline-alert episodes: one active alert per vehicle and type, recovery on newer connectivity, a new episode after resolution, and a sweep that cannot commit a stale snapshot. External delivery of those alerts is not implemented.
 
 Designed but not implemented in this slice:
 
-- Offline-alert episode fixes (single active alert, recovery, fresh episodes) and alert delivery guarantees.
+- Alert delivery guarantees (outbox, retries, dead letter, replay).
 - Audit logging, transactional outbox, and the 50,000-vehicle load test.
