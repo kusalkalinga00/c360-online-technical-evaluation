@@ -35,11 +35,6 @@ const DUPLICATE_RATE = 0.005; // ~0.5% of events get an exact duplicate
 const OUT_OF_ORDER_RATE = 0.02; // ~2% of events land out of device-timestamp order
 const MISSING_FIELD_RATE = 0.01; // ~1% of events are missing a field entirely
 
-function randomFleetName(i: number): string {
-  const fleets = ['Northbound Logistics', 'Coastal Freight', 'Metro Delivery', 'Highland Transit'];
-  return fleets[i % fleets.length];
-}
-
 function randomLatLng() {
   // Rough bounding box, doesn't need to be geographically meaningful.
   return {
@@ -90,7 +85,7 @@ async function main() {
     return {
       tenantId: i < midpoint ? tenantAId : tenantBId,
       vehicleId,
-      fleetName: randomFleetName(i),
+      fleetName: i < midpoint ? 'Northbound Logistics' : 'Coastal Freight',
       status: 'active',
       // Deterministic local seed keys only. Real vehicles receive a random
       // key when created through the API; only its hash is stored.
@@ -105,7 +100,7 @@ async function main() {
   const passwordHash = await bcrypt.hash('demo-password-123', 10);
   await db.collection('users').insertMany([
     {
-      email: 'demo@vantra.internal',
+      email: 'admin@northbound.internal',
       passwordHash,
       tenantId: tenantAId,
       role: 'admin',
@@ -113,7 +108,7 @@ async function main() {
       updatedAt: new Date(),
     },
     {
-      email: 'dispatcher@vantra.internal',
+      email: 'dispatcher@northbound.internal',
       passwordHash,
       tenantId: tenantAId,
       role: 'dispatcher',
@@ -121,7 +116,7 @@ async function main() {
       updatedAt: new Date(),
     },
     {
-      email: 'demo-b@vantra.internal',
+      email: 'admin@coastal.internal',
       passwordHash,
       tenantId: tenantBId,
       role: 'admin',
@@ -238,9 +233,9 @@ async function main() {
   console.log(`Projected ${latestStatuses.length.toLocaleString()} latest vehicle statuses.`);
 
   console.log('Seeded logins (password: demo-password-123):');
-  console.log('  demo@vantra.internal        -> Northbound Logistics (admin)');
-  console.log('  dispatcher@vantra.internal  -> Northbound Logistics (dispatcher)');
-  console.log('  demo-b@vantra.internal      -> Coastal Freight (admin)');
+  console.log('  admin@northbound.internal      -> Northbound Logistics (admin)');
+  console.log('  dispatcher@northbound.internal -> Northbound Logistics (dispatcher)');
+  console.log('  admin@coastal.internal         -> Coastal Freight (admin)');
   console.log(`Device keys: dev-VH-00001 (Northbound), dev-VH-${String(midpoint + 1).padStart(5, '0')} (Coastal)`);
 
   console.log('Done.');

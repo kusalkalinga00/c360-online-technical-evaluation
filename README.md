@@ -78,9 +78,9 @@ The demo logins all use the password `demo-password-123`:
 
 | Login | Tenant | Role |
 | --- | --- | --- |
-| `demo@vantra.internal` | Northbound Logistics | admin |
-| `dispatcher@vantra.internal` | Northbound Logistics | dispatcher |
-| `demo-b@vantra.internal` | Coastal Freight | admin |
+| `admin@northbound.internal` | Northbound Logistics | admin |
+| `dispatcher@northbound.internal` | Northbound Logistics | dispatcher |
+| `admin@coastal.internal` | Coastal Freight | admin |
 
 Vehicle IDs `VH-00001` through `VH-01000` belong to Northbound; the remainder
 belong to Coastal. The seed's device keys are `dev-<vehicleId>` for local

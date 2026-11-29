@@ -74,9 +74,9 @@ function telemetryFor(vehicleId: string) {
 }
 
 async function main(): Promise<void> {
-  const tokenA = await login('demo@vantra.internal');
-  const tokenB = await login('demo-b@vantra.internal');
-  const tokenDispatcher = await login('dispatcher@vantra.internal');
+  const tokenA = await login('admin@northbound.internal');
+  const tokenB = await login('admin@coastal.internal');
+  const tokenDispatcher = await login('dispatcher@northbound.internal');
 
   const listA = await call(tokenA, 'GET', '/vehicles');
   const listB = await call(tokenB, 'GET', '/vehicles');

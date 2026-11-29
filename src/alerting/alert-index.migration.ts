@@ -15,6 +15,16 @@ export class AlertIndexMigration implements OnModuleInit {
   constructor(@InjectModel(Alert.name) private readonly alertModel: Model<AlertDocument>) {}
 
   async onModuleInit(): Promise<void> {
+    // A wiped database has no alerts collection. listIndexes throws
+    // NamespaceNotFound until something creates it.
+    try {
+      await this.alertModel.createCollection();
+    } catch (error) {
+      if ((error as { code?: number }).code !== 48) {
+        throw error;
+      }
+    }
+
     const indexes = await this.alertModel.collection.indexes();
     const legacy = indexes.find(
       (index) => index.name === 'tenantId_1_vehicleId_1_type_1' && index.unique !== true,
