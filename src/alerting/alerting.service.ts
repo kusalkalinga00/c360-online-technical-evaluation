@@ -22,7 +22,7 @@ export class AlertingService {
     @InjectModel(TelemetryEvent.name) private telemetryModel: Model<TelemetryEventDocument>,
   ) {}
 
-  async checkVehicleOffline(vehicleId: string, lastSeenAt: Date) {
+  async checkVehicleOffline(tenantId: string, vehicleId: string, lastSeenAt: Date) {
     const staleFor = Date.now() - lastSeenAt.getTime();
     if (staleFor <= OFFLINE_THRESHOLD_MS) {
       return null;
@@ -32,6 +32,7 @@ export class AlertingService {
     // resolved or not. Cuts down on repeat notifications for flapping vehicles.
     const recent = await this.alertModel
       .findOne({
+        tenantId,
         vehicleId,
         type: 'vehicle-offline',
         createdAt: { $gte: new Date(Date.now() - DEBOUNCE_WINDOW_MS) },
@@ -43,18 +44,23 @@ export class AlertingService {
     }
 
     return this.alertModel.create({
+      tenantId,
       vehicleId,
       type: 'vehicle-offline',
       message: `Vehicle ${vehicleId} has not reported telemetry in over 15 minutes`,
     });
   }
 
-  findActiveForVehicle(vehicleId: string) {
-    return this.alertModel.find({ vehicleId, resolvedAt: null }).exec();
+  findActiveForVehicle(tenantId: string, vehicleId: string) {
+    return this.alertModel.find({ tenantId, vehicleId, resolvedAt: null }).exec();
   }
 
-  resolve(alertId: string) {
-    return this.alertModel.findByIdAndUpdate(alertId, { resolvedAt: new Date() }).exec();
+  resolve(tenantId: string, alertId: string) {
+    // The tenant predicate is part of the update, so another tenant's alert
+    // cannot be resolved even with a valid alert ID.
+    return this.alertModel
+      .findOneAndUpdate({ _id: alertId, tenantId }, { resolvedAt: new Date() })
+      .exec();
   }
 
   /**
@@ -64,14 +70,18 @@ export class AlertingService {
   @Cron(CronExpression.EVERY_5_MINUTES)
   async sweepFleetForOffline() {
     this.logger.debug('Running fleet offline sweep');
-    const vehicleIds: string[] = await this.telemetryModel.distinct('vehicleId').exec();
-    for (const vehicleId of vehicleIds) {
-      const latest = await this.telemetryModel
-        .findOne({ vehicleId })
-        .sort({ recordedAt: -1 })
-        .exec();
-      if (latest) {
-        await this.checkVehicleOffline(vehicleId, latest.recordedAt);
+    const tenantIds = await this.telemetryModel.distinct('tenantId').exec();
+
+    for (const tenantId of tenantIds) {
+      const vehicleIds: string[] = await this.telemetryModel.distinct('vehicleId', { tenantId }).exec();
+      for (const vehicleId of vehicleIds) {
+        const latest = await this.telemetryModel
+          .findOne({ tenantId, vehicleId })
+          .sort({ recordedAt: -1 })
+          .exec();
+        if (latest) {
+          await this.checkVehicleOffline(tenantId.toString(), vehicleId, latest.recordedAt);
+        }
       }
     }
   }

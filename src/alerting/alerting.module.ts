@@ -5,6 +5,7 @@ import { AlertingService } from './alerting.service';
 import { Alert, AlertSchema } from './schemas/alert.schema';
 import { RecalibrateController } from './admin/recalibrate.controller';
 import { TelemetryEvent, TelemetryEventSchema } from '../ingestion/schemas/telemetry-event.schema';
+import { VehiclesModule } from '../vehicles/vehicles.module';
 
 @Module({
   imports: [
@@ -12,6 +13,7 @@ import { TelemetryEvent, TelemetryEventSchema } from '../ingestion/schemas/telem
       { name: Alert.name, schema: AlertSchema },
       { name: TelemetryEvent.name, schema: TelemetryEventSchema },
     ]),
+    VehiclesModule,
   ],
   controllers: [AlertingController, RecalibrateController],
   providers: [AlertingService],

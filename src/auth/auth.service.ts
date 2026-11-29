@@ -4,6 +4,7 @@ import { Model } from 'mongoose';
 import * as bcrypt from 'bcrypt';
 import { JwtService } from '@nestjs/jwt';
 import { User, UserDocument } from './schemas/user.schema';
+import { UserRole } from './types/authenticated-user';
 
 @Injectable()
 export class AuthService {
@@ -12,10 +13,20 @@ export class AuthService {
     private jwtService: JwtService,
   ) {}
 
-  async register(email: string, password: string): Promise<{ id: string; email: string }> {
+  async register(
+    email: string,
+    password: string,
+    tenantId: string,
+    role: UserRole = 'dispatcher',
+  ): Promise<{ id: string; email: string; tenantId: string; role: string }> {
     const passwordHash = await bcrypt.hash(password, 10);
-    const user = await this.userModel.create({ email, passwordHash });
-    return { id: user._id.toString(), email: user.email };
+    const user = await this.userModel.create({ email, passwordHash, tenantId, role });
+    return {
+      id: user._id.toString(),
+      email: user.email,
+      tenantId: user.tenantId.toString(),
+      role: user.role,
+    };
   }
 
   async login(email: string, password: string): Promise<{ accessToken: string }> {
@@ -27,7 +38,18 @@ export class AuthService {
     if (!matches) {
       throw new UnauthorizedException('Invalid credentials');
     }
-    const accessToken = this.jwtService.sign({ sub: user._id.toString(), email: user.email });
+    if (!user.tenantId) {
+      // A migrated user without an owner must not receive a token: every
+      // downstream query relies on the tenant claim.
+      throw new UnauthorizedException('User is not assigned to a tenant');
+    }
+
+    const accessToken = this.jwtService.sign({
+      sub: user._id.toString(),
+      email: user.email,
+      tenantId: user.tenantId.toString(),
+      role: user.role,
+    });
     return { accessToken };
   }
 }

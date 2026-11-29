@@ -8,6 +8,7 @@
     "start": "node dist/src/main.js",
     "start:dev": "ts-node-dev --respawn src/main.ts",
     "seed": "ts-node scripts/seed.ts",
+    "verify:isolation": "ts-node scripts/verify-isolation.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "jest"
   },

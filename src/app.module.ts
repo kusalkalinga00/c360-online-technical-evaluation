@@ -9,12 +9,14 @@ import { DashboardModule } from './dashboard/dashboard.module';
 import { AlertingModule } from './alerting/alerting.module';
 import { CommonModule } from './common/common.module';
 import { HealthModule } from './health/health.module';
+import { TenantsModule } from './tenants/tenants.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
     MongooseModule.forRoot(process.env.MONGO_URI || 'mongodb://localhost:27017/vantra'),
+    TenantsModule,
     AuthModule,
     VehiclesModule,
     IngestionModule,

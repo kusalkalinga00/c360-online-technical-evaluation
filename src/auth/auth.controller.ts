@@ -1,7 +1,12 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Post, UseGuards } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 import { AuthRateLimiter } from './auth-rate-limiter';
+import { JwtAuthGuard } from './jwt-auth.guard';
+import { RolesGuard } from './roles.guard';
+import { Roles } from './roles.decorator';
+import { CurrentUser } from './current-user.decorator';
+import { AuthenticatedUser } from './types/authenticated-user';
 
 @Controller('auth')
 export class AuthController {
@@ -9,9 +14,22 @@ export class AuthController {
 
   constructor(private readonly authService: AuthService) {}
 
+  /**
+   * Provisioning is an administrative action. Registration used to be public,
+   * which meant anyone could obtain a token that read the entire fleet. The
+   * new user is always created in the authenticated admin's tenant; a tenant
+   * identifier is never accepted from the client.
+   */
   @Post('register')
-  register(@Body() dto: RegisterDto) {
-    return this.authService.register(dto.email, dto.password);
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  register(@Body() dto: RegisterDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.authService.register(
+      dto.email,
+      dto.password,
+      user.tenantId,
+      dto.role ?? 'dispatcher',
+    );
   }
 
   @Post('login')

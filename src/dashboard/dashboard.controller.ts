@@ -1,5 +1,7 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CurrentUser } from '../auth/current-user.decorator';
+import { AuthenticatedUser } from '../auth/types/authenticated-user';
 import { DashboardService } from './dashboard.service';
 
 @Controller('dashboard')
@@ -8,12 +10,12 @@ export class DashboardController {
   constructor(private readonly dashboardService: DashboardService) {}
 
   @Get('fleet-overview')
-  getFleetOverview() {
-    return this.dashboardService.getFleetOverview();
+  getFleetOverview(@CurrentUser() user: AuthenticatedUser) {
+    return this.dashboardService.getFleetOverview(user.tenantId);
   }
 
   @Get('vehicle-statuses')
-  getVehicleStatuses() {
-    return this.dashboardService.getVehicleStatuses();
+  getVehicleStatuses(@CurrentUser() user: AuthenticatedUser) {
+    return this.dashboardService.getVehicleStatuses(user.tenantId);
   }
 }

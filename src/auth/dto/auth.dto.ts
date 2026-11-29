@@ -1,4 +1,4 @@
-import { IsEmail, IsString, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, MinLength } from 'class-validator';
 
 export class RegisterDto {
   @IsEmail()
@@ -7,6 +7,12 @@ export class RegisterDto {
   @IsString()
   @MinLength(8)
   password: string;
+
+  // Tenant admins may provision either role. The default is the least
+  // privileged one.
+  @IsOptional()
+  @IsIn(['admin', 'dispatcher'])
+  role?: 'admin' | 'dispatcher';
 }
 
 export class LoginDto {

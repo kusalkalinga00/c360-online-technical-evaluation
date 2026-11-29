@@ -11,22 +11,22 @@ export class DashboardService {
     @InjectModel(TelemetryEvent.name) private telemetryModel: Model<TelemetryEventDocument>,
   ) {}
 
-  async getFleetOverview() {
-    return this.vehiclesService.findAll();
+  async getFleetOverview(tenantId: string) {
+    return this.vehiclesService.findAll(tenantId);
   }
 
   /**
-   * Returns the latest known telemetry reading for every vehicle in the fleet.
-   * This is the most frequently hit read on the dashboard.
+   * Returns the latest known telemetry reading for every vehicle in the
+   * caller's fleet. This is the most frequently hit read on the dashboard.
    */
-  async getVehicleStatuses() {
-    const vehicles = await this.vehiclesService.findAll();
+  async getVehicleStatuses(tenantId: string) {
+    const vehicles = await this.vehiclesService.findAll(tenantId);
     const statuses: { vehicle: unknown; latest: unknown }[] = [];
     for (const vehicle of vehicles) {
       // One query per vehicle - fine for a handful of vehicles in dev,
       // but this is the hot path so keep an eye on it as fleet size grows.
       const latest = await this.telemetryModel
-        .findOne({ vehicleId: vehicle.vehicleId })
+        .findOne({ tenantId, vehicleId: vehicle.vehicleId })
         .sort({ recordedAt: -1 })
         .exec();
       statuses.push({ vehicle, latest });

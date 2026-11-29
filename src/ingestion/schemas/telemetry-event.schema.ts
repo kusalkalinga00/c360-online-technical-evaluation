@@ -1,10 +1,14 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document } from 'mongoose';
+import { Document, SchemaTypes, Types } from 'mongoose';
+import { Tenant } from '../../tenants/schemas/tenant.schema';
 
 export type TelemetryEventDocument = TelemetryEvent & Document;
 
 @Schema({ timestamps: { createdAt: 'receivedAt', updatedAt: false } })
 export class TelemetryEvent {
+  @Prop({ type: SchemaTypes.ObjectId, ref: Tenant.name, required: true, index: true })
+  tenantId: Types.ObjectId;
+
   @Prop({ required: true, index: true })
   vehicleId: string;
 
@@ -36,3 +40,5 @@ export class TelemetryEvent {
 }
 
 export const TelemetryEventSchema = SchemaFactory.createForClass(TelemetryEvent);
+
+TelemetryEventSchema.index({ tenantId: 1, vehicleId: 1, recordedAt: -1 });

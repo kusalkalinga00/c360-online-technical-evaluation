@@ -24,6 +24,8 @@ Project Compass is scoped at roughly 20 days. This submission targets one focuse
 
 ## 2. Current system, as it actually behaves (Observed)
 
+This section describes the codebase as inherited, before the changes listed in §12.
+
 A single NestJS 10 process connects to one MongoDB database. Redis runs in Compose but nothing uses it.
 
 | Module | Responsibility | Data touched |
@@ -174,13 +176,13 @@ This is proven with a deterministic test that pauses the Operations read after i
 
 ## 8. Tenant isolation design (Designed)
 
-- Tenants and memberships are first-class. For this slice, each user has exactly one tenant membership; multiple memberships and active-tenant selection are deliberate follow-up work.
-- JWTs establish user identity. Tenant and role are resolved from current server-side membership data on each request, avoiding stale authorization claims after membership changes. The client never supplies a tenant ID as proof.
+- Tenants are first-class. For this slice, each user is assigned to exactly one tenant (`tenantId` on the user); multiple memberships and active-tenant selection are deliberate follow-up work.
+- The JWT carries `tenantId` and `role`. This avoids a database lookup per request, at the cost of role or tenant changes taking effect only when the token is refreshed. The 20-day plan moves to server-side membership resolution so authorization changes and revocation apply immediately. The client never supplies a tenant ID as proof of membership.
 - Every query, update, cache key, alert resolution, and sweep carries a tenant predicate.
-- Device credentials are bound to one tenant and vehicle; ingestion validates ownership before writing.
+- Device credentials are bound to one tenant and vehicle. Only a SHA-256 hash is stored; the plaintext key is returned once at vehicle creation. Ingestion validates the key and the vehicle before writing, and derives the tenant from the vehicle record.
 - Cross-tenant access returns `404`, not `403`, to avoid confirming that another tenant's resource exists.
 - Indexes are ownership-aware, for example `{ tenantId, vehicleId, recordedAt: -1 }`, and do not rely on caller-supplied vehicle IDs being globally trustworthy.
-- Administrative operations require an explicit role check; today the "admin" recalibration endpoint only requires a valid token.
+- Administrative operations require an explicit role check: user provisioning, vehicle creation, and force recalibration are admin-only.
 
 ## 9. Alert reliability: optional hardening now, delivery guarantee in the migration (Designed)
 
@@ -220,8 +222,8 @@ A MongoDB transactional outbox requires a replica-set deployment. The target is 
 4. **Alert creation is check-then-insert.** Two replicas or overlapping sweeps can both observe no recent alert and insert duplicates; there is no uniqueness constraint on active alerts. A second race lets telemetry arrive between the sweep's read and its insert, creating an alert for a vehicle that is already online.
 5. **Recovery never closes an episode.** Ingestion does not resolve an active offline alert when data arrives; resolution requires a manual admin call.
 6. **The six-hour debounce suppresses genuine new episodes.** The query ignores `resolvedAt` and suppresses any vehicle with any alert in the previous six hours. Commit `3775723` widened the window from 15 minutes and deleted the test asserting a fresh alert after resolution — a documented behavioral regression, not a bug introduced by this work.
-7. **No tenant model at any layer.** JWT claims omit tenant and role; vehicle, dashboard, and alert queries are unscoped; public registration grants fleet-wide read access.
-8. **Ingestion is public and non-idempotent.** Any caller can write telemetry for any vehicle ID, and retries create duplicate documents. Orphan telemetry then appears in alerting's `distinct` sweep but not on the dashboard, so the two views disagree.
+7. **No tenant model at any layer (baseline).** JWT claims omitted tenant and role; vehicle, dashboard, and alert queries were unscoped; public registration granted fleet-wide read access. Tenant ownership, claims, scoping, and admin-only provisioning are implemented in this slice.
+8. **Ingestion was public and remains non-idempotent.** Device authentication and tenant derivation are now enforced, so an arbitrary caller can no longer write telemetry for any vehicle. Retries still create duplicate documents: idempotency keys are migration work, and the seeded duplicates remain the fixture for those tests.
 9. **Dashboard is a sequential N+1, unpaginated.** 2,001 queries at 2,000 vehicles. Caching the result without fixing the query hides the cost between invalidations.
 10. **Historical data violates the current schema.** The seed writes missing locations through the raw driver, and battery values changed type over time. New projections must tolerate incomplete and mixed-type records.
 11. **Setup defects masked the baseline.** Wrong entrypoint, missing `.dockerignore`, unused lockfile, and non-gating healthchecks meant a "working" Compose stack could not actually start the app. Fixed in this slice.
@@ -235,3 +237,23 @@ A MongoDB transactional outbox requires a replica-set deployment. The target is 
 - **Assumed:** the ~50,000-vehicle target implies a write rate the current single-node Mongo can absorb after indexing. Validation: synthetic load test in days 17–20.
 - **Open:** the required branch naming convention, submission method, and production deployment target are still to be confirmed with C360.
 - **Open:** whether "no dropped alerts" is a contractual guarantee or an operational target; this changes how far the outbox and replay work must go.
+
+## 12. Implementation status after the 48-hour slice
+
+Implemented and covered by tests or the isolation check:
+
+- Tenant ownership on users, vehicles, telemetry, and alerts, with ownership-aware indexes.
+- `tenantId` and `role` in the JWT; tokens without tenant claims are rejected.
+- Tenant predicates on vehicle, dashboard, alert, ingestion, and admin paths.
+- Cross-tenant reads return `404`; cross-tenant alert reads return no data.
+- Admin-only user provisioning, vehicle creation, and force recalibration.
+- Device-key authentication for ingestion, with the tenant derived from the vehicle and the plaintext key stored only as a hash.
+- A two-tenant seed and `npm run verify:isolation`.
+- A health-gated, reproducible Compose stack.
+
+Designed but not implemented in this slice:
+
+- The three-service split and the latest-status projection.
+- Redis dashboard caching with generation-based invalidation and the deterministic stale-write test.
+- Offline-alert semantic fixes (received-time, single active alert, recovery, fresh episodes).
+- Audit logging, transactional outbox, delivery guarantees, and the 50,000-vehicle load test.

@@ -4,9 +4,9 @@
  * Run with: npm run seed
  *
  * Generates:
- *  - ~2,000 vehicles
+ *  - two tenants, each with its own users
+ *  - ~2,000 vehicles split across the tenants
  *  - ~1,000,000 telemetry events across those vehicles, spanning ~60 days
- *  - one demo login user
  *
  * This is meant to resemble a fleet that's been operating for a while
  * rather than a clean synthetic dataset - firmware and integrations have
@@ -18,6 +18,7 @@
 import 'reflect-metadata';
 import mongoose from 'mongoose';
 import * as bcrypt from 'bcrypt';
+import { hashDeviceKey } from '../src/common/device-key';
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/vantra';
 
@@ -56,29 +57,76 @@ async function main() {
   }
 
   console.log('Clearing existing seed collections...');
+  await db.collection('tenants').deleteMany({});
   await db.collection('vehicles').deleteMany({});
   await db.collection('telemetryevents').deleteMany({});
   await db.collection('users').deleteMany({});
+  await db.collection('alerts').deleteMany({});
 
-  console.log(`Seeding ${VEHICLE_COUNT} vehicles...`);
-  const vehicleDocs = Array.from({ length: VEHICLE_COUNT }, (_, i) => ({
-    vehicleId: `VH-${String(i + 1).padStart(5, '0')}`,
-    fleetName: randomFleetName(i),
-    status: 'active',
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  }));
+  console.log('Seeding tenants...');
+  const tenantResult = await db.collection('tenants').insertMany([
+    {
+      name: 'Northbound Logistics',
+      slug: 'northbound',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+    {
+      name: 'Coastal Freight',
+      slug: 'coastal',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ]);
+  const tenantAId = tenantResult.insertedIds[0];
+  const tenantBId = tenantResult.insertedIds[1];
+
+  console.log(`Seeding ${VEHICLE_COUNT} vehicles across two tenants...`);
+  const midpoint = Math.ceil(VEHICLE_COUNT / 2);
+  const vehicleDocs = Array.from({ length: VEHICLE_COUNT }, (_, i) => {
+    const vehicleId = `VH-${String(i + 1).padStart(5, '0')}`;
+    return {
+      tenantId: i < midpoint ? tenantAId : tenantBId,
+      vehicleId,
+      fleetName: randomFleetName(i),
+      status: 'active',
+      // Deterministic local seed keys only. Real vehicles receive a random
+      // key when created through the API; only its hash is stored.
+      deviceKeyHash: hashDeviceKey(`dev-${vehicleId}`),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+  });
   await db.collection('vehicles').insertMany(vehicleDocs);
 
-  console.log('Seeding demo user (demo@vantra.internal / demo-password-123)...');
+  console.log('Seeding tenant users (password: demo-password-123)...');
   const passwordHash = await bcrypt.hash('demo-password-123', 10);
-  await db.collection('users').insertOne({
-    email: 'demo@vantra.internal',
-    passwordHash,
-    role: 'dispatcher',
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  });
+  await db.collection('users').insertMany([
+    {
+      email: 'demo@vantra.internal',
+      passwordHash,
+      tenantId: tenantAId,
+      role: 'admin',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+    {
+      email: 'dispatcher@vantra.internal',
+      passwordHash,
+      tenantId: tenantAId,
+      role: 'dispatcher',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+    {
+      email: 'demo-b@vantra.internal',
+      passwordHash,
+      tenantId: tenantBId,
+      role: 'admin',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ]);
 
   console.log(
     `Seeding ~${(VEHICLE_COUNT * READINGS_PER_VEHICLE).toLocaleString()} telemetry events...`,
@@ -108,6 +156,7 @@ async function main() {
       }
 
       const doc: Record<string, unknown> = {
+        tenantId: vehicleDocs[v].tenantId,
         vehicleId,
         recordedAt: new Date(recordedAtMs),
         receivedAt: new Date(now - (READINGS_PER_VEHICLE - r) * stepMs),
@@ -146,6 +195,12 @@ async function main() {
   }
 
   console.log(`\nInserted ${totalInserted.toLocaleString()} telemetry events total.`);
+
+  console.log('Seeded logins (password: demo-password-123):');
+  console.log('  demo@vantra.internal        -> Northbound Logistics (admin)');
+  console.log('  dispatcher@vantra.internal  -> Northbound Logistics (dispatcher)');
+  console.log('  demo-b@vantra.internal      -> Coastal Freight (admin)');
+  console.log(`Device keys: dev-VH-00001 (Northbound), dev-VH-${String(midpoint + 1).padStart(5, '0')} (Coastal)`);
 
   console.log('Done.');
   await mongoose.disconnect();
